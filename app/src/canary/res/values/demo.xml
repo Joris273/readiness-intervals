@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Probe-Build für R8: rechnet mit den Demo-Daten, damit er ohne API-Key läuft -->
+    <bool name="demo_mode">true</bool>
+    <string name="app_name">Readiness Probe</string>
+</resources>

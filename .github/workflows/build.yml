@@ -3,6 +3,7 @@ name: Build APK
 on:
   push:
     branches: [ main, master ]
+  pull_request:
   workflow_dispatch:
 
 jobs:
@@ -23,12 +24,15 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
 
+      # Gradle-Version kommt aus dem Wrapper (gradle/wrapper/gradle-wrapper.properties); setup-gradle
+      # prueft dabei die Pruefsumme von gradle-wrapper.jar gegen die offiziellen Werte.
       - name: Set up Gradle
         uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.9'
+
+      - name: Gradle-Wrapper ausfuehrbar machen
+        run: chmod +x gradlew
 
       # Beim Aktualisieren eines bestehenden Repos bleiben Dateien der Vorversion liegen,
       # wenn es sie im neuen Stand nicht mehr gibt. Der Compiler meldet das als Dutzende
@@ -61,9 +65,11 @@ jobs:
           [ $rc -eq 0 ] && echo "Projektstand vollstaendig und ohne Altlasten."
           exit $rc
 
-      # Der Signierschluessel liegt NICHT im Repository. Sind die Secrets gesetzt, signiert
-      # die CI mit demselben Schluessel wie die Releases (APK laesst sich als Update
-      # installieren). Ohne Secrets entsteht eine APK mit Wegwerf-Debugschluessel.
+      # Der Signierschluessel liegt NICHT im Repository. Sind die Secrets gesetzt, baut die CI
+      # zusaetzlich die RELEASE-APK mit dem echten Schluessel (als Update installierbar, nicht
+      # debugfaehig). Die DEBUG-APK wird in der CI immer mit dem Wegwerf-Debugschluessel
+      # signiert (app/build.gradle.kts prueft die Umgebungsvariable CI): eine debugfaehige APK
+      # mit dem Release-Schluessel gaebe per ADB die Daten der echten App frei.
       - name: Signierschluessel bereitstellen (optional)
         env:
           KEYSTORE_B64: ${{ secrets.READINESS_KEYSTORE_B64 }}
@@ -83,11 +89,11 @@ jobs:
       # Getrennt vom Test, damit der Schrittname sofort zeigt, WO es klemmt:
       # ein Compilerfehler in der App oder eine fehlgeschlagene Pruefung.
       - name: App kompilieren
-        run: gradle :app:compileDebugKotlin --no-daemon --stacktrace
+        run: ./gradlew :app:compileDebugKotlin --no-daemon --stacktrace
 
       # Unit-Tests der Domaene inkl. Monte-Carlo-Kalibrierung der Schwellen.
       - name: Wissenschaftliche Logik pruefen
-        run: gradle :app:testDebugUnitTest --no-daemon --stacktrace
+        run: ./gradlew :app:testDebugUnitTest --no-daemon --stacktrace
 
       - name: Testbericht sichern
         if: always()
@@ -98,11 +104,25 @@ jobs:
           if-no-files-found: ignore
 
       - name: Debug-APK bauen
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+        run: ./gradlew :app:assembleDebug --no-daemon --stacktrace
 
       - name: APK hochladen
         uses: actions/upload-artifact@v4
         with:
           name: readiness-debug-apk
           path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+
+      # Nur mit Signier-Secrets. R8 ist an: vor der Installation auf dem Geraet mit dem API-Key
+      # erst den Probe-Build "canary" lokal starten (siehe ENTWICKLUNG.md).
+      - name: Release-APK bauen (nur mit Signierschluessel)
+        if: env.READINESS_SIGNING_FILE != ''
+        run: ./gradlew :app:assembleRelease --no-daemon --stacktrace
+
+      - name: Release-APK hochladen
+        if: env.READINESS_SIGNING_FILE != ''
+        uses: actions/upload-artifact@v4
+        with:
+          name: readiness-release-apk
+          path: app/build/outputs/apk/release/app-release.apk
           if-no-files-found: error

@@ -92,6 +92,8 @@ class Noise(seed: Int) {
 data class NoiseSpec(
     val lnHrvMean: Double = ln(60.0),
     val lnHrvSd: Double = 0.08,
+    /** Korrelation der Ln-rMSSD von einem Tag zum nächsten (AR(1)); 0 = unabhängige Tage. */
+    val lnHrvRho: Double = 0.0,
     val rhrMean: Double = 48.0,
     val rhrSd: Double = 2.5,
     val sleepMeanH: Double = 7.5,
@@ -101,6 +103,15 @@ data class NoiseSpec(
     val ctl: Double = 60.0,
     val atl: Double = 60.0,
     val days: Int = 120,
+    /**
+     * Anteil AUSREISSERNÄCHTE: einzelne Nächte, in denen die HRV um [outlierMinSd] bis
+     * [outlierMaxSd] Tagesstreuungen einbricht und der Ruhepuls mit ansteigt. Echte Reihen sind
+     * so linksschief (gemessen: 11,6 % der Nächte, im Mittel −4 SD, fast immer Einzelnächte);
+     * die Normalverteilung allein versteckt jeden Fehler, der an solchen Nächten hängt.
+     */
+    val outlierShare: Double = 0.0,
+    val outlierMinSd: Double = 2.0,
+    val outlierMaxSd: Double = 6.5,
 )
 
 /**
@@ -110,12 +121,21 @@ data class NoiseSpec(
 fun noisyWellness(seed: Int, spec: NoiseSpec = NoiseSpec(), lnHrvShiftSd: Double = 0.0,
                   shiftDays: Int = 0): List<WellnessDay> {
     val n = Noise(seed)
+    /* AR(1) mit unveränderter Gesamtstreuung: x = ρ·x(gestern) + √(1−ρ²)·ε. Bei ρ = 0 sind es
+       dieselben Zufallszahlen in derselben Reihenfolge wie zuvor. */
+    var dev = 0.0
+    val innovation = sqrt(1 - spec.lnHrvRho * spec.lnHrvRho)
+    /* Eigener Zufallsstrom für die Ausreißer: ohne sie bleiben alle bisherigen Reihen bitgleich. */
+    val outliers = if (spec.outlierShare > 0) Random(seed * 31 + 17) else null
     return (spec.days - 1 downTo 0).map { back ->
         val shift = if (back < shiftDays) lnHrvShiftSd * spec.lnHrvSd else 0.0
+        dev = spec.lnHrvRho * dev + innovation * spec.lnHrvSd * n.gauss()
+        val out = outliers != null && outliers.nextDouble() < spec.outlierShare
+        val drop = if (out) -(spec.outlierMinSd + (spec.outlierMaxSd - spec.outlierMinSd) * outliers!!.nextDouble()) * spec.lnHrvSd else null
         WellnessDay(
             date = d(back), ctl = spec.ctl, atl = spec.atl,
-            hrv = exp(n.normal(spec.lnHrvMean, spec.lnHrvSd) + shift),
-            restingHr = n.normal(spec.rhrMean, spec.rhrSd),
+            hrv = exp(spec.lnHrvMean + (drop ?: dev) + shift),
+            restingHr = n.normal(spec.rhrMean, spec.rhrSd) + if (out) 2.5 * spec.rhrSd else 0.0,
             sleepSeconds = n.normal(spec.sleepMeanH, spec.sleepSdH).coerceIn(3.0, 11.0) * 3600,
             sleepScore = n.normal(spec.sleepScoreMean, spec.sleepScoreSd).coerceIn(20.0, 100.0),
         )

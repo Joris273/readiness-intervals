@@ -39,6 +39,13 @@ class StreamsTest {
         assertEquals(300, Streams.metrics(s).d300)
     }
 
+    /* Dasselbe beim Spitzendrehmoment: 300 W bei 60 rpm sind 47,7 Nm, auch wenn jede 20.
+       Sekunde fehlt. Über 30 geteilt kamen rund 45 Nm heraus. */
+    @Test fun spitzendrehmomentUeberGemesseneSekunden() {
+        val s = stream(600, 1) { i -> Triple(if (i % 20 == 0) 3000.0 else 300.0, 60.0, 150.0) }!!
+        assertEquals(47.7, Streams.metrics(s).peakTorque30s!!, 0.05)
+    }
+
     @Test fun artefakteWerdenVerworfen() {
         val s = stream(600, 1) { i -> Triple(if (i == 300) 3000.0 else 200.0, if (i == 301) 250.0 else 80.0, 150.0) }!!
         assertTrue(s.watts[300].isNaN())

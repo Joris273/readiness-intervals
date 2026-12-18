@@ -29,11 +29,13 @@ object Zones {
      * Deshalb: Einträge mit ID zählen NUR bei echter Zonennummer (Z1…Z7); benannte Bänder
      * werden verworfen. Die Position im Array zählt nur bei reinen Zahlenlisten ohne IDs.
      */
+    private val ZONE_ID = Regex("^\\s*[zZ]?\\s*(\\d+)\\s*$")
+
     fun parseZoneSeconds(entries: List<ZoneEntry>): Map<Int, Int> {
         val out = HashMap<Int, Int>()
         entries.forEachIndexed { index, e ->
             val zone: Int? = when {
-                e.id != null -> Regex("^\\s*[zZ]?\\s*(\\d+)\\s*$").find(e.id)?.groupValues?.get(1)?.toIntOrNull()
+                e.id != null -> ZONE_ID.find(e.id)?.groupValues?.get(1)?.toIntOrNull()
                 e.zone != null -> e.zone
                 else -> index + 1
             }

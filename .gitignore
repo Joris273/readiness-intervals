@@ -11,6 +11,9 @@ backtest*.json
 raw*.json
 *.fit
 
+# --- Lokales Arbeitsprotokoll (bleibt auf dem Rechner) ---
+docs/state.md
+
 # --- Android / Gradle ---
 .gradle/
 .kotlin/

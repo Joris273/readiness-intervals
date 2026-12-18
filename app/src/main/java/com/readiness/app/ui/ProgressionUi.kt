@@ -10,6 +10,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.readiness.app.data.Snapshot
@@ -28,11 +29,13 @@ fun ProgressionStrip(p: Snapshot.Progression, onOpen: () -> Unit) {
                 fontWeight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
             Text("${opt.sub} · Details ▾", color = T.Muted, fontSize = 11.5.sp)
         }
-        if (p.chips.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 10.dp),
+        // gleich hohe Kacheln, auch wenn eine Beschriftung umbricht
+        if (p.chips.isNotEmpty()) Row(Modifier.fillMaxWidth().padding(top = 10.dp).height(IntrinsicSize.Min),
             horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             p.chips.forEach { c ->
-                Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp)).background(T.Chip).padding(7.dp, 7.dp)) {
-                    Text(c.key, color = T.Muted, fontSize = 10.5.sp)
+                Column(Modifier.weight(1f).fillMaxHeight().clip(RoundedCornerShape(10.dp)).background(T.Chip).padding(7.dp, 7.dp),
+                    verticalArrangement = Arrangement.SpaceBetween) {
+                    Text(c.key, color = T.Muted, fontSize = 11.sp)
                     Text(c.value, color = T.deltaColor(c.kind), fontSize = 15.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
@@ -60,12 +63,12 @@ fun ProgressionCard(p: Snapshot.Progression, open: Boolean, onToggle: () -> Unit
                 horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 AnalysisConfig.CYCLE_OPTIONS.forEach { o ->
                     val sel = o.n == p.cycles
-                    Column(Modifier.weight(1f).clip(RoundedCornerShape(9.dp))
+                    Column(Modifier.weight(1f).defaultMinSize(minHeight = 48.dp).clip(RoundedCornerShape(9.dp))
                         .background(if (sel) T.Sel else androidx.compose.ui.graphics.Color.Transparent)
                         .clickable { if (!sel) onSetCycles(o.n) }.padding(vertical = 8.dp),
                         horizontalAlignment = Alignment.CenterHorizontally) {
                         Text(o.label, color = if (sel) T.Text else T.Muted, fontSize = 13.sp, fontWeight = FontWeight.SemiBold)
-                        Text(o.sub, color = if (sel) T.Text else T.Muted, fontSize = 10.5.sp)
+                        Text(o.sub, color = if (sel) T.Text else T.Muted, fontSize = 11.sp)
                     }
                 }
             }
@@ -96,8 +99,11 @@ fun ProgressionCard(p: Snapshot.Progression, open: Boolean, onToggle: () -> Unit
                     Box(Modifier.weight((p.share3 ?: 0.0).toFloat().coerceAtLeast(0.01f)).fillMaxHeight().background(T.Amber))
                     Box(Modifier.weight((p.share4 ?: 0.0).toFloat().coerceAtLeast(0.01f)).fillMaxHeight().background(T.Red))
                 }
+                /* Nach ZEIT in Zonen liegt die Referenz bei rund 90 % niedriger Intensität. Die
+                   bekannte 80/20-Regel zählt EINHEITEN, nicht Minuten (Seiler) — als Zeitanteil
+                   gelesen, verlangte sie doppelt so viel Intensität, wie gemeint ist. */
                 Text("Z1–2 ${s12.toInt()} % · Z3 ${(p.share3 ?: 0.0).toInt()} % · Z4+ ${(p.share4 ?: 0.0).toInt()} % · " +
-                    "Referenz ~80 / 20${p.distributionNote}", color = T.Muted, fontSize = 11.5.sp,
+                    "Referenz nach Zeit ~90 / 10${p.distributionNote}", color = T.Muted, fontSize = 11.5.sp,
                     modifier = Modifier.padding(top = 6.dp))
             }
 
@@ -109,17 +115,29 @@ fun ProgressionCard(p: Snapshot.Progression, open: Boolean, onToggle: () -> Unit
     }
 }
 
+/*
+ * Eine Formaufbau-Zeile: Beschriftung links (nimmt den Rest der Breite), Wert und Veränderung rechts.
+ * Die Begründung, wenn es keine Veränderung gibt, steht in voller Breite UNTER der Zeile. Sie in eine
+ * schmale Spalte neben den Wert zu quetschen, machte sie zu einer 10–12 Zeilen hohen Textsäule.
+ */
 @Composable
 private fun ProgRow(r: Snapshot.Row) {
-    Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.Top) {
-        Column(Modifier.weight(1f)) {
-            Text(r.label, color = T.Text, fontSize = 13.sp)
-            Text(r.note, color = T.Muted, fontSize = 11.sp)
+    Column(Modifier.fillMaxWidth().padding(vertical = 5.dp)) {
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.Top) {
+            Text(r.label, color = T.Text, fontSize = 13.sp, modifier = Modifier.weight(1f))
+            // Wert und Veränderung nehmen nur ihre eigene Breite; die Beschriftung bleibt lesbar
+            if (r.value.isNotBlank()) Text(r.value, color = T.Muted, fontSize = 12.sp, textAlign = TextAlign.End,
+                modifier = Modifier.padding(start = 8.dp))
+            if (r.delta != null) Text(r.delta, color = T.deltaColor(r.deltaKind), fontSize = 13.sp,
+                fontWeight = FontWeight.SemiBold, textAlign = TextAlign.End,
+                modifier = Modifier.padding(start = 8.dp).widthIn(min = 62.dp))
+            else if (r.reason == null) Text("–", color = T.Faint, fontSize = 11.sp,
+                modifier = Modifier.padding(start = 8.dp))
         }
-        if (r.value.isNotBlank()) Text(r.value, color = T.Muted, fontSize = 12.sp,
-            modifier = Modifier.padding(horizontal = 8.dp))
-        if (r.delta != null) Text(r.delta, color = T.deltaColor(r.deltaKind), fontSize = 13.sp,
-            fontWeight = FontWeight.SemiBold, modifier = Modifier.widthIn(min = 62.dp))
-        else Text(r.reason ?: "–", color = T.Faint, fontSize = 10.5.sp, modifier = Modifier.widthIn(max = 108.dp))
+        /* Erläuterung über die VOLLE Breite unter der Zeile: neben Wert und Veränderung blieb ihr bei
+           375 dp Bildschirmbreite nur die halbe Zeile, sie brach auf vier Zeilen um. */
+        if (r.note.isNotBlank()) Text(r.note, color = T.Muted, fontSize = 11.sp, modifier = Modifier.padding(top = 1.dp))
+        if (r.delta == null && r.reason != null)
+            Text(r.reason, color = T.Faint, fontSize = 11.sp, modifier = Modifier.padding(top = 3.dp))
     }
 }

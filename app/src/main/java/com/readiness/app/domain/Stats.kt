@@ -1,7 +1,6 @@
 package com.readiness.app.domain
 
 import java.time.LocalDate
-import kotlin.math.abs
 import kotlin.math.sqrt
 
 /**
@@ -35,7 +34,11 @@ object Stats {
         return sqrt(v.sumOf { (it - m) * (it - m) } / (v.size - 1))
     }
 
-    /** Populations-Standardabweichung (n) — nur, wo die Formel sie ausdrücklich verlangt (Foster). */
+    /**
+     * Populations-Standardabweichung (n). Verwendet für die Foster-Monotonie: die sieben Tage
+     * SIND die Woche, keine Stichprobe aus ihr. Foster 1998 legt die Variante nicht fest; mit
+     * n−1 läge die Monotonie rund 7 % niedriger — die Schwelle 2,0 ist auf diese Rechnung abgestimmt.
+     */
     fun populationSd(v: List<Double>): Double? {
         if (v.isEmpty()) return null
         val m = v.average()
@@ -46,12 +49,6 @@ object Stats {
         if (v.isEmpty()) return null
         val s = v.sorted(); val i = s.size / 2
         return if (s.size % 2 == 1) s[i] else (s[i - 1] + s[i]) / 2
-    }
-
-    /** Median der absoluten Abweichungen vom Median. */
-    fun mad(v: List<Double>): Double? {
-        val m = median(v) ?: return null
-        return median(v.map { abs(it - m) })
     }
 
     /**
@@ -67,12 +64,23 @@ object Stats {
      * zusammen, und die Bereinigung verwirft dann die Hälfte der echten Messungen.
      */
     fun withoutOutliers(v: List<Double>, k: Double = 3.0, minScale: Double = 0.0): List<Double> {
-        if (v.size < 4) return v
+        val b = outlierBounds(v, k, minScale) ?: return v
+        return v.filter { it >= b.first && it <= b.second }
+    }
+
+    /**
+     * Die Grenzen, außerhalb derer [withoutOutliers] verwirft (unten, oben); null, wenn zu
+     * wenige Werte oder keine Streuung vorliegen und deshalb nichts verworfen wird. Eigene
+     * Funktion, damit ein zweites Fenster mit DEMSELBEN Maß bereinigt werden kann wie die
+     * Referenz, aus der die Grenzen stammen.
+     */
+    fun outlierBounds(v: List<Double>, k: Double = 3.0, minScale: Double = 0.0): Pair<Double, Double>? {
+        if (v.size < 4) return null
         val m = median(v)!!
         val iqr = percentile(v, 0.75)!! - percentile(v, 0.25)!!
         val s = maxOf(iqr / 1.349, minScale)
-        if (s <= 0) return v
-        return v.filter { it >= m - k * s && it <= m + k * s }
+        if (s <= 0) return null
+        return (m - k * s) to (m + k * s)
     }
 
     /** Perzentil mit linearer Interpolation, p in 0..1. */

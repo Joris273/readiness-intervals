@@ -8,6 +8,7 @@ import com.readiness.app.domain.DurationKey
 import com.readiness.app.domain.DurationProgress
 import com.readiness.app.domain.EfEnvironment
 import com.readiness.app.domain.ResponseBasis
+import com.readiness.app.domain.ScoreEngine
 import com.readiness.app.domain.Evidence
 import com.readiness.app.domain.HardKind
 import com.readiness.app.domain.HardReason
@@ -19,6 +20,12 @@ import com.readiness.app.domain.Marker
 import com.readiness.app.domain.Metrics
 import com.readiness.app.domain.Note
 import com.readiness.app.domain.NoteCode
+import com.readiness.app.domain.PlanAdvice
+import com.readiness.app.domain.PlanAdvisor
+import com.readiness.app.domain.PlanAlternative
+import com.readiness.app.domain.PlanFit
+import com.readiness.app.domain.PlanReason
+import com.readiness.app.domain.PlannedWorkout
 import com.readiness.app.domain.Progression
 import com.readiness.app.domain.ProgressionVerdict
 import com.readiness.app.domain.ReadinessResult
@@ -26,6 +33,10 @@ import com.readiness.app.domain.ScoreComponent
 import com.readiness.app.domain.ScoringParams
 import com.readiness.app.domain.Severity
 import com.readiness.app.domain.StimulusType
+import com.readiness.app.domain.SubjectiveFinding
+import com.readiness.app.domain.SubjectiveFindingCode
+import com.readiness.app.domain.SubjectiveItem
+import com.readiness.app.domain.SubjectiveTrend
 import com.readiness.app.domain.Streams
 import com.readiness.app.domain.Verdict
 import kotlin.math.abs
@@ -43,7 +54,7 @@ object SnapshotMapper {
     // ---------------------------------------------------------------- Formatierung
 
     private fun f(v: Double?, d: Int = 1) =
-        if (v == null || v.isNaN()) "–" else String.format("%.${d}f", v).replace('.', ',')
+        if (v == null || v.isNaN()) "–" else String.format(java.util.Locale.GERMANY, "%.${d}f", v).replace('.', ',')
     /** Ganzzahlig gerundet wie in der Domäne (roundToInt). */
     private fun i0(v: Double?) = if (v == null || !v.isFinite()) "–" else v.roundToInt().toString()
     private fun sgn(v: Double?) = if (v != null && v >= 0) "+" else ""
@@ -70,8 +81,10 @@ object SnapshotMapper {
             m.hrv == null -> "keine Messung"
             band == null -> "zu wenig Verlauf für dein Normalband"
             m.hrvSuppressed -> "↓ 7-T-Mittel unter deinem Normalband $band$prov$weekPart"
+            m.hrvLowRhrLow -> "↓ 7-T-Mittel unter dem Band, Ruhepuls niedrig · Band $band$prov$weekPart"
             m.hrvSaturation -> "↑ 7-T-Mittel auffällig hoch · Band $band$prov$weekPart"
             m.hrvAcuteDrop -> "↓ heute unter deinem Normalband $band$prov$weekPart"
+            hrvSlightlyBelow(m) -> "↘ heute knapp unter deinem Normalband $band$prov$weekPart"
             m.hrvAbove -> "↑ über deinem Normalband $band$prov$weekPart"
             else -> "→ in deinem Normalband $band$prov$weekPart"
         }
@@ -79,9 +92,16 @@ object SnapshotMapper {
         val loadValue = when {
             lh.trainedToday && lh.hardToday -> "heute Qualitätsreiz"
             lh.trainedToday -> "heute trainiert"
-            lh.forceRest -> "⚠ Ruhetag fällig"
-            else -> "${lh.consecutiveDays} Trainingstag${if (lh.consecutiveDays == 1) "" else "e"} in Folge" +
-                if (lh.hardYesterday) " · gestern hart" else ""
+            lh.forceRest -> "⚠ Ruhetag empfohlen"
+            lh.restDayDue -> "Ruhetag fällig"
+            /* Kurz halten: der Wert steht in großer Schrift in einer halben Bildschirmbreite. Der
+               Zusatz „ohne Ruhetag" steht im Untertext (am Gerät brach der lange Wert auf vier Zeilen um). */
+            lh.consecutiveDays == 0 -> "keine Serie"
+            else -> "${lh.consecutiveDays} ${if (lh.consecutiveDays == 1) "Tag" else "Tage"} Belastung"
+        }
+        val streakSub = when {
+            lh.trainedToday || lh.forceRest || lh.restDayDue || lh.consecutiveDays == 0 -> ""
+            else -> "in Folge ohne Ruhetag" + (if (lh.hardYesterday) ", gestern hart" else "") + " · "
         }
         /* Einheiten konsistent halten: Dauer als h:mm, Zonenzeiten gebündelt mit EINER
            gemeinsamen Einheit. „Belastung" statt „Last" oder „TSS" — intervals.icu liefert
@@ -99,15 +119,15 @@ object SnapshotMapper {
         val loadSub = when {
             lh.trainedToday && lh.today != null -> lh.today.let {
                 "heute ${hm(it.zonedSec)} · ${zoneLine(it.z4, it.z5, it.z6, it.torque)} · Belastung ${it.load}" +
-                    " · davor ${lh.consecutiveDays} Trainingstag${if (lh.consecutiveDays == 1) "" else "e"} in Folge"
+                    " · davor ${lh.consecutiveDays} Belastungstag${if (lh.consecutiveDays == 1) "" else "e"} ohne Ruhetag"
             }
             lh.yesterday != null -> lh.yesterday.let {
-                (if (it.hasZones)
+                streakSub + (if (it.hasZones)
                     "gestern ${hm(it.zonedSec)} · ${zoneLine(it.z4, it.z5, it.z6, it.torque)} · Belastung ${it.load}"
                 else "gestern ${hm(it.zonedSec)} · keine Zonendaten · IF ${f(it.maxIf, 2)} · Belastung ${it.load}") +
                     " · Monotonie ${f(lh.monotony)}"
             }
-            else -> "Monotonie ${f(lh.monotony)} (Foster)"
+            else -> streakSub + "Monotonie ${f(lh.monotony)} (Foster)"
         }
 
         val tiles = listOf(
@@ -122,13 +142,20 @@ object SnapshotMapper {
         ) + listOfNotNull(m.subjectiveIndex?.let { idx ->
             Snapshot.Tile("Befinden", "${(100 - idx * 100).roundToInt()}/100",
                 m.subjectiveZ?.let { z -> "${sgn(-z)}${f(-z)} SD vs. üblich" } ?: "subjektiv, noch ohne Vergleich")
+        }) + listOfNotNull(m.weight?.let { w ->
+            Snapshot.Tile("Gewicht", "${f(w.latestKg)} kg", listOfNotNull(
+                when (w.ageDays) { 0 -> null; 1 -> "gestern gewogen"; else -> "vor ${w.ageDays} Tagen gewogen" },
+                w.mean7?.let { "7-T-Mittel ${f(it)} kg" },
+                w.trendKgPerWeek?.let { "${sgn(it)}${f(it, 2)} kg/Woche (4 Wochen)" },
+            ).joinToString(" · ").ifEmpty { "noch zu wenige Wiegetage für einen Trend" })
         }) + listOf(
             Snapshot.Tile("Belastungsverlauf", loadValue, loadSub),
-            Snapshot.Tile("ACWR", f(m.acwr, 2), "EWMA 7/28 T., entkoppelt · grobe Orientierung · kein Risiko-Gate"),
+            Snapshot.Tile("ACWR", f(m.acwr, 2), "EWMA 7/28 Tage · grobe Orientierung · kein Risiko-Gate"),
         )
 
         return Snapshot(
-            score = r.score, baseScore = r.baseScore, deduction = r.deduction,
+            // Hauptzahl = Basiswert (Erholung); der Belastungsabzug steht nur klein daneben
+            score = r.baseScore, baseScore = r.baseScore, deduction = r.deduction,
             word = scoreWord(r.recommendation.verdict),
             colorHex = level.color,
             recoTitle = level.title, recoText = level.text,
@@ -141,16 +168,26 @@ object SnapshotMapper {
             },
             tiles = tiles,
             thresholds = Snapshot.Thresholds(r.thresholds.outdoorFtp, r.thresholds.indoorFtp,
-                r.thresholds.eftp, r.thresholds.lthr, r.thresholds.maxHr, r.thresholds.staleMessage),
+                r.thresholds.eftp, r.thresholds.lthr, r.thresholds.maxHr, r.thresholds.staleMessage,
+                ftpPerKg = m.weight?.let { w -> r.thresholds.outdoorFtp?.let { it / w.referenceKg } }),
             limits = r.limitingFactors.map { limitLabel(it, m, p) },
             loadNote = lh.notes.joinToString("; ") { loadNoteText(it, lh) },
             hrvDate = m.hrvDate,
-            confounders = cfg.confounders[m.hrvDate].orEmpty(),
-            napMinutesToday = cfg.napMinutesByDay[m.hrvDate] ?: 0,
+            entryDate = m.entryDate,
+            confounders = cfg.confounders[m.entryDate].orEmpty(),
+            napDate = m.napDate,
+            napMinutesToday = cfg.napMinutesByDay[m.napDate ?: m.entryDate] ?: 0,
             scoreContext = scoreContext,
-            progression = mapProgression(r.progression, cfg),
+            progression = mapProgression(r.progression, cfg, m.ramp7),
             chart = r.chart.map {
                 Snapshot.ChartPoint(it.date, it.ctl, it.atl, it.tsb, it.hrv, it.load)
+            },
+            weight = m.weight?.series.orEmpty().map { Snapshot.WeightPoint(it.date, it.kg, it.mean7) },
+            plan = r.plan?.let { planOf(it, r, p) },
+            wellbeing = r.subjectiveTrend?.let { wellbeingOf(it, r) },
+            planTomorrow = r.planTomorrow?.let { w ->
+                val k = PlanAdvisor.classify(w, m.formCtl ?: m.ctl, p)
+                "Morgen geplant: ${kindLabel(k.stimulus, k.torque)} · ${planSummary(w)}"
             },
         )
     }
@@ -176,6 +213,24 @@ object SnapshotMapper {
     }
 
     private fun confLabel(m: Metrics) = m.confounderKeys.joinToString(", ") { Confounders.label(it) }
+
+    /**
+     * Tageswert unter der angezeigten Bandkante (−0,5 SD), aber noch kein akuter Einbruch.
+     * Ohne eigene Formulierung stand „in deinem Normalband 52–58 ms" neben einem Wert von 50 ms.
+     */
+    private fun hrvSlightlyBelow(m: Metrics) = m.hrv != null && m.hrvBandLo != null && m.hrv < m.hrvBandLo
+
+    /**
+     * Hinweis, wenn das 7-Tage-Mittel die Punktzahl unter den Wert des Tages drückt, ohne
+     * schon die Handlungsschwelle erreicht zu haben — sonst wäre der Abzug nicht nachvollziehbar.
+     */
+    private fun trendNote(m: Metrics, p: ScoringParams): String {
+        if (m.hrvBandProvisional || m.hrvSuppressed) return ""
+        val trend = ScoreEngine.scoreHrvTrend(m.hrvTrendZ, p) ?: return ""
+        val day = ScoreEngine.scoreHrv(m.hrvZ) ?: return ""
+        return if (trend < day) " Das 7-Tage-Mittel liegt ${f(m.hrvTrendZ?.let { -it }, 2)} SD unter deiner Basis — " +
+            "noch im Band, die Punktzahl folgt aber dem Trend." else ""
+    }
 
     /** Formbereich nach intervals.icu/Coggan. */
     private fun formWord(pct: Double, p: ScoringParams) = when {
@@ -215,7 +270,12 @@ object SnapshotMapper {
         ComponentId.FORM -> {
             if (m.tsb == null || m.tsbPct == null) "Kein CTL/ATL verfügbar."
             else "Form ${sgn(m.tsbPct)}${i0(m.tsbPct)} % der Fitness (TSB ${f(m.tsb)}; CTL ${i0(m.formCtl)}, ATL ${i0(m.formAtl)}" +
-                (if (m.formFromToday) ", heutiger Stand" else " zum Ende des Vortags") + ") — ${formWord(m.tsbPct, p)}."
+                (when {
+                    m.formFromToday -> ", heutiger Stand"
+                    (m.formAgeDays ?: 0) > p.form.staleAfterDays ->
+                        ", Stand von vor ${m.formAgeDays} Tagen — zu alt, heute nicht bewertet"
+                    else -> " zum Ende des Vortags"
+                }) + ") — ${formWord(m.tsbPct, p)}."
         }
         ComponentId.HRV -> {
             val band = if (m.hrvBandLo != null && m.hrvBandHi != null)
@@ -225,7 +285,7 @@ object SnapshotMapper {
             val cv = if (m.hrvCv7 != null && m.hrvCvRef != null)
                 " Schwankung der letzten 7 Tage: CV ${f(m.hrvCv7)} % (üblich ${f(m.hrvCvRef)} %)." else ""
             when {
-                m.confInvalid -> "Messung vom ${m.hrvDate} als Artefakt markiert — nicht bewertet, Gewicht auf die übrigen Komponenten verteilt."
+                m.confInvalid -> "Messung vom ${dayFull(m.hrvDate)} als Artefakt markiert — nicht bewertet, Gewicht auf die übrigen Komponenten verteilt."
                 m.hrv == null -> "Keine HRV-Messung in den letzten Tagen."
                 band == null -> "rMSSD ${i0(m.hrv)} ms. Zu wenig Verlauf, um deine persönliche Normalbandbreite zu bestimmen."
                 else -> "rMSSD ${i0(m.hrv)} ms (${sgn(m.hrvDeviationPct)}${f(m.hrvDeviationPct)} % vs. 7-T-Schnitt). " + band +
@@ -237,12 +297,14 @@ object SnapshotMapper {
                             "stabil — ein Einzelwert, noch kein Trend. Er zählt als Warnsignal, wenn Ruhepuls oder Trend mitziehen."
                         m.hrvSaturation -> "Das 7-Tage-Mittel liegt deutlich darüber, zugleich " + saturationContext(m, p) +
                             ". Hohe HRV ist normalerweise gute Erholung — in dieser Kombination kann sie aber auf funktionelle " +
-                            "Überlastung hindeuten (parasympathische Sättigung). Punktzahl gedeckelt, heute keine harte Intensität."
+                            "Überlastung hindeuten (parasympathische Überaktivität). Punktzahl gedeckelt, heute keine harte Intensität."
                         m.hrvUnusual -> "Heute ungewöhnlich weit darüber. Einzelwerte in dieser Höhe entstehen häufig durch " +
                             "Messartefakte — die Punktzahl ist deshalb leicht gedeckelt. Falls die Messung unsauber war, markiere den Tag als Störfaktor."
+                        hrvSlightlyBelow(m) -> "Heute knapp darunter (${f(m.hrvZ?.let { -it })} SD unter der Basis). Einzelwerte in " +
+                            "dieser Größe kommen bei unveränderter Erholung regelmäßig vor — das löst für sich nichts aus."
                         m.hrvAbove -> "Heute darüber — gute Erholung, volle Punktzahl."
                         else -> "Heute mittendrin, also normale Erholungslage."
-                    } + cv
+                    } + trendNote(m, p) + cv
             }
         }
         ComponentId.SLEEP -> {
@@ -277,7 +339,7 @@ object SnapshotMapper {
                 }
             } ?: " Noch zu wenig Verlauf für einen Vergleich mit deinem Üblichen — absolut bewertet."
             "$items (1 = bestens).$rel"
-        } ?: "Keine subjektiven Angaben — in intervals.icu unter Wellness eintragbar (Erschöpfung, Muskelkater, Stress, Stimmung, Motivation)."
+        } ?: "Heute noch kein Befinden eingetragen — oben über „Befinden eintragen“ (sechs Fragen, wird an intervals.icu übertragen)."
         ComponentId.RHR ->
             if (m.restingHrDiff == null) "Kein Ruhepuls verfügbar."
             else "RHR ${i0(m.restingHr)} bpm, ${rhrLine(m)}" +
@@ -346,8 +408,8 @@ object SnapshotMapper {
     }
 
     private fun loadNoteText(c: LoadNoteCode, lh: LoadHistory) = when (c) {
-        LoadNoteCode.STREAK_LONG -> "${lh.consecutiveDays} Trainingstage ohne Pause"
-        LoadNoteCode.STREAK_5 -> "5 Trainingstage in Folge"
+        LoadNoteCode.STREAK_LONG -> "${lh.consecutiveDays} Belastungstage ohne Ruhetag"
+        LoadNoteCode.STREAK_5 -> "5 Belastungstage ohne Ruhetag"
         LoadNoteCode.STREAK_4_MONOTONY -> "4 Trainingstage bei hoher Monotonie"
         LoadNoteCode.HARD_YESTERDAY -> "gestern intensiv (${lh.hardReasons.joinToString(", ") { hardReasonText(it) }})"
         LoadNoteCode.HIGH_MONOTONY -> "hohe Monotonie ${f(lh.monotony)} bei hoher Wochenlast"
@@ -366,6 +428,139 @@ object SnapshotMapper {
     }
 
     /** Titel je Ampel — stabil, darauf verlassen sich Widget und Tests. */
+    // ---------------------------------------------------------------- Befinden
+
+    private val ITEM_ORDER = listOf(SubjectiveItem.FATIGUE, SubjectiveItem.SORENESS, SubjectiveItem.STRESS,
+        SubjectiveItem.MOOD, SubjectiveItem.MOTIVATION, SubjectiveItem.INJURY)
+
+    fun itemLabel(i: SubjectiveItem) = when (i) {
+        SubjectiveItem.FATIGUE -> "Müdigkeit"
+        SubjectiveItem.SORENESS -> "Muskelkater"
+        SubjectiveItem.STRESS -> "Stress"
+        SubjectiveItem.MOOD -> "Stimmung"
+        SubjectiveItem.MOTIVATION -> "Motivation"
+        SubjectiveItem.INJURY -> "Beschwerden"
+    }
+
+    /** „Müdigkeit hoch“, „Stimmung gedrückt“ — die schlechte Richtung in Worten. */
+    private fun itemBad(i: SubjectiveItem) = when (i) {
+        SubjectiveItem.FATIGUE -> "Müdigkeit hoch"
+        SubjectiveItem.SORENESS -> "Muskelkater stark"
+        SubjectiveItem.STRESS -> "Stress hoch"
+        SubjectiveItem.MOOD -> "Stimmung gedrückt"
+        SubjectiveItem.MOTIVATION -> "Motivation gering"
+        SubjectiveItem.INJURY -> "Beschwerden"
+    }
+
+    private fun findingText(fd: SubjectiveFinding): String {
+        val i = fd.item
+        return when (fd.code) {
+            SubjectiveFindingCode.MOOD_AND_MOTIVATION -> "Stimmung und Motivation sind zugleich auffällig schlecht — " +
+                "zusammen ein frühes Zeichen von Überlastung. Auf Entlastung, Schlaf und Erholung achten."
+            SubjectiveFindingCode.STRESS_AND_FATIGUE -> "Stress und Müdigkeit sind zugleich erhöht — Alltagsstress zählt " +
+                "zur Gesamtbelastung und zehrt an derselben Erholung wie das Training. Intensität eher zurücknehmen."
+            SubjectiveFindingCode.FATIGUE_WITHOUT_LOAD -> "Müdigkeit auffällig, obwohl die Trainingslast sie nicht erklärt " +
+                "(Form im Plus) — die Ursache liegt eher bei Schlaf, Stress, einem Infekt oder zu wenig Energiezufuhr."
+            SubjectiveFindingCode.LONG_TERM -> "${itemLabel(i!!)}: seit gut zwei Wochen überwiegend " +
+                "${itemBad(i).substringAfter(' ')} (an ${fd.highDays} von ${fd.ofDays} Einträgen). " + when (i) {
+                    SubjectiveItem.STRESS -> "Dauerstress mindert die Erholung — Intensität in dieser Phase eher reduzieren."
+                    SubjectiveItem.SORENESS -> "Die Beine erholen sich zwischen den Einheiten nicht mehr — Umfang oder Intensität senken."
+                    else -> "Hält das an und lässt auch die Leistung nach, ist das ein typisches Zeichen von Überlastung: " +
+                        "Entlastung einplanen und bei anhaltender Erschöpfung ärztlich abklären."
+                }
+            SubjectiveFindingCode.PERSISTENT -> "${itemBad(i!!)} an ${fd.highDays} der letzten ${fd.ofDays} Einträge."
+            SubjectiveFindingCode.ABOVE_USUAL -> "${itemLabel(i!!)} diese Woche deutlich schlechter als bei dir üblich " +
+                "(Ø ${f(fd.weekMean)} statt ${f(fd.baseMean)})."
+            SubjectiveFindingCode.INJURY_ONGOING -> "Beschwerden an ${fd.highDays} Einträgen in Folge — wird es nicht besser, " +
+                "abklären lassen und die schmerzende Belastung meiden."
+        }
+    }
+
+    private fun wellbeingOf(t: SubjectiveTrend, r: ReadinessResult): Snapshot.Wellbeing {
+        val today = ITEM_ORDER.map { t.grid[it]?.lastOrNull()?.roundToInt() }
+        val rows = ITEM_ORDER.map { i ->
+            val tr = t.items.first { it.item == i }
+            val summary = when {
+                tr.weekMean == null -> "diese Woche kein Eintrag"
+                tr.baseMean != null && tr.baseN >= 7 -> "Woche Ø ${f(tr.weekMean)} · üblich ${f(tr.baseMean)}"
+                else -> "Woche Ø ${f(tr.weekMean)}"
+            }
+            Snapshot.WellbeingRow(itemLabel(i), t.grid[i].orEmpty().map { it?.roundToInt() }, summary)
+        }
+        // napDate ist immer der Auswertungstag — derselbe Tag, für den das Befinden gilt
+        return Snapshot.Wellbeing(r.metrics.napDate ?: "", today, today.take(5).any { it != null }, rows,
+            t.findings.take(4).map { findingText(it) }, t.entries28)
+    }
+
+    // ---------------------------------------------------------------- Plan
+
+    private fun kindLabel(s: StimulusType, torque: Boolean) = when (s) {
+        StimulusType.NONE -> "locker / Grundlage"
+        StimulusType.VOLUME -> "langer Umfang"
+        StimulusType.VO2MAX -> "VO2max"
+        StimulusType.THRESHOLD -> if (torque) "Kraftausdauer" else "Schwelle"
+        StimulusType.MIXED -> "gemischte Intensität"
+    }
+
+    private fun stimulusPhrase(s: StimulusType?) = when (s) {
+        StimulusType.VO2MAX -> "kurze VO2max-Intervalle"
+        StimulusType.THRESHOLD -> "Schwelle oder Tempo"
+        else -> "ein anderer Schwerpunkt"
+    }
+
+    private fun planSummary(w: PlannedWorkout): String {
+        val parts = mutableListOf("${(w.movingSec / 60).roundToInt()} min", "Last ${w.load.roundToInt()}")
+        w.intensity?.let { parts += "IF ${f(it, 2)}" }
+        val z4 = (w.zoneSeconds[4] ?: 0) / 60; val z5 = ((w.zoneSeconds[5] ?: 0) + (w.zoneSeconds[6] ?: 0) + (w.zoneSeconds[7] ?: 0)) / 60
+        if (z5 > 0) parts += "Z5+ $z5 min"
+        if (z4 > 0) parts += "Z4 $z4 min"
+        if (w.torqueSec >= 60) parts += "≤${Streams.LC_RPM} rpm ${w.torqueSec / 60} min"
+        return parts.joinToString(" · ")
+    }
+
+    private fun planOf(a: PlanAdvice, r: ReadinessResult, p: ScoringParams): Snapshot.Plan {
+        val w = a.workout
+        val kind = kindLabel(a.stimulus, a.torque)
+        val (label, color) = when (a.fit) {
+            PlanFit.FITS -> "passt" to "#3DDC97"
+            PlanFit.ADAPT -> "mit Anpassung" to "#FFC53D"
+            PlanFit.NOT_ADVISED -> "eher nicht" to "#FF8A5C"
+            PlanFit.DONE -> "erledigt" to "#6EA8FF"
+        }
+        val lh = r.loadHistory
+        val why = when (a.reason) {
+            PlanReason.READY -> "Erholung und Belastungsmuster passen — die Einheit ist heute gut platziert."
+            PlanReason.EASY_OK -> if (r.recommendation.morning == Verdict.AMBER)
+                "Lockere Einheit — passt auch an einem Tag, an dem Intensität nicht angeraten ist."
+                else "Lockere Einheit — passt."
+            PlanReason.LOW_READINESS -> "Die Morgenlage spricht heute gegen Intensität (${verdictTitle(r.recommendation.morning)})."
+            PlanReason.QUALITY_BLOCK_END -> "Das wäre der ${lh.qualityStreakMorning + 1}. Qualitätstag in Folge — der Block ist voll, jetzt ist Entlastung dran."
+            PlanReason.RED_DAY -> "Die Erholungsmarker sprechen heute gegen Belastung."
+            PlanReason.SAME_STIMULUS -> "Gestern lag schon derselbe Reiz ($kind) — zwei gleiche Tage hintereinander bringen wenig zusätzlich."
+            PlanReason.BIG_YESTERDAY -> "Gestern war bereits ein großer Umfangstag."
+            PlanReason.LONG_ON_AMBER -> "Langer Umfang bei gelber Ampel — die Dauer ist heute das Problem, nicht die Intensität."
+            PlanReason.NO_MORNING_DATA -> "Ohne aktuelle HRV- oder Ruhepulswerte lässt sich nicht beurteilen, ob Intensität heute passt."
+            PlanReason.DONE -> "Bereits gefahren."
+        }
+        val easyLoad = (w.movingSec / 3600.0 * 42).roundToInt()
+        val alt = when (a.alternative) {
+            PlanAlternative.NONE -> null
+            PlanAlternative.EASY_SAME_DURATION -> "Vorschlag: gleiche Dauer locker in Z1–Z2 (etwa Last $easyLoad) und die Einheit auf den nächsten grünen Tag schieben."
+            PlanAlternative.SHORTEN_EASY -> "Vorschlag: auf etwa ${(w.movingSec / 60 * 0.6).roundToInt()} min kürzen und nur in Z1–Z2 fahren."
+            PlanAlternative.REST_OR_EASY -> "Vorschlag: Ruhetag oder höchstens 30–45 min sehr locker."
+            PlanAlternative.COMPLEMENT -> "Vorschlag: heute lieber ${stimulusPhrase(a.complement)} oder die Einheit um einen Tag schieben."
+        }
+        val text = listOfNotNull(why, alt).joinToString(" ") +
+            if (a.fit == PlanFit.ADAPT || a.fit == PlanFit.NOT_ADVISED) " Ob du sie fährst, entscheidest du." else ""
+        val short = when (a.fit) {
+            PlanFit.FITS -> "Plan ($kind): passt"
+            PlanFit.ADAPT -> "Plan ($kind): mit Anpassung"
+            PlanFit.NOT_ADVISED -> "Plan ($kind): heute eher nicht"
+            PlanFit.DONE -> "Plan ($kind): erledigt"
+        }
+        return Snapshot.Plan(w.name ?: "Geplante Einheit", kind, planSummary(w), label, color, text, short)
+    }
+
     fun verdictTitle(v: Verdict, hardToday: Boolean = false) = when (v) {
         Verdict.GREEN -> "Grünes Licht für Intensität"
         Verdict.AMBER -> "Nur Grundlage / Z2"
@@ -392,8 +587,10 @@ object SnapshotMapper {
         return when (n.code) {
             NoteCode.FORM_DEEP_FATIGUE -> "Form ${i0(m.tsbPct)} % der Fitness, unter −${i0(abs(p.form.redBelowPct))} % (tiefe Ermüdung)"
             NoteCode.LOAD_FORCE_REST -> "Belastungsmuster + Erholungslage sprechen für Pause (${lh.notes.joinToString(", ") { loadNoteText(it, lh) }})"
-            NoteCode.REST_DAY_DUE -> "${lh.consecutiveDays} Trainingstage in Folge — ohne weitere Warnzeichen kein Pflicht-Ruhetag, " +
-                "aber heute Grundlage und in den nächsten Tagen einen Ruhetag einplanen"
+            NoteCode.REST_DAY_DUE -> "${lh.consecutiveDays} Belastungstage ohne Ruhetag" +
+                (if (lh.monotony > p.load.monotonyHigh) ", dazu gleichförmige Belastung" else "") +
+                " — die Messwerte bestätigen keine Überlastung, deshalb kein Pflicht-Ruhetag; " +
+                "heute Grundlage und in den nächsten Tagen einen Ruhetag einplanen"
             NoteCode.QUALITY_STREAK_END -> "dritter Qualitätstag in Folge — hier endet auch in der Blockmethodik der " +
                 "Verdichtungsblock; jetzt Entlastung, sonst kippt der Reiz in unproduktive Ermüdung"
             NoteCode.BIG_DAY_YESTERDAY -> "gestern sehr großer Umfangstag — heute Grundlage statt Intensität"
@@ -413,7 +610,7 @@ object SnapshotMapper {
             }
             NoteCode.HRV_BELOW_BAND -> "HRV-7-Tage-Mittel unter der individuellen Normalbandbreite"
             NoteCode.HRV_SATURATION -> "HRV-7-Tage-Mittel auffällig hoch, zugleich ${saturationContext(m, p)} — mögliche " +
-                "funktionelle Überlastung (parasympathische Sättigung); Intensität erst wieder, wenn sich das normalisiert"
+                "funktionelle Überlastung (parasympathische Überaktivität); Intensität erst wieder, wenn sich das normalisiert"
             NoteCode.HRV_WEEK_ALARM -> "HRV-Wochenmittel ${f(m.hrvWeekDevPct)} % unter den vier Wochen davor — gradueller Abfall des " +
                 "7-Tage-Mittels ist der Frühindikator für Überlastung; Belastung in den nächsten Tagen eher zurücknehmen"
             NoteCode.LIMITING_FACTOR -> "limitierender Faktor: ${n.limit?.let { limitLabel(it, m, p) } ?: ""}"
@@ -421,6 +618,33 @@ object SnapshotMapper {
                 "ohne autonomen Messwert gibt es kein grünes Licht für Intensität"
             NoteCode.FORM_VERY_HIGH -> "Form über +${i0(p.form.veryHighAbovePct)} % — frisch, aber die Fitness sinkt bei weiterer Pause"
             NoteCode.ACWR_HIGH -> "ACWR ${f(m.acwr, 2)} (grobe Orientierung, kein Risiko-Gate)"
+            NoteCode.WEIGHT_ACUTE_DROP -> {
+                val w = m.weight
+                val autonomic = listOfNotNull(
+                    "den erhöhten Ruhepuls".takeIf { m.rhrElevated },
+                    "die niedrigere HRV".takeIf { (m.hrvAcuteDrop || m.hrvSuppressed) && !m.confounded },
+                ).joinToString(" und ")
+                "Gewicht heute ${f(w?.acuteDropKg)} kg unter deinem Mittel der letzten Tage (−${f(w?.acuteDropPct)} %) — " +
+                    "in dieser Größe meist Flüssigkeit und Glykogen, kein Substanzverlust" +
+                    (if (autonomic.isNotEmpty()) "; das kann auch $autonomic erklären" else "")
+            }
+            NoteCode.FORM_DEEP_UNCONFIRMED -> "Form ${i0(m.tsbPct)} % der Fitness, unter −${i0(abs(p.form.redBelowPct))} % — " +
+                "HRV, Ruhepuls, Schlaf und Befinden bestätigen die Ermüdung nicht, deshalb kein Pflicht-Ruhetag; " +
+                "heute Grundlage, Intensität erst nach einem Entlastungstag"
+            NoteCode.BIG_DAY_RECOVERED -> "gestern sehr großer Umfangstag, die Erholungsmarker sind unauffällig — " +
+                "Intensität ist vertretbar; morgen eher locker planen"
+            NoteCode.HRV_LOW_RHR_LOW -> "HRV-7-Tage-Mittel unter dem Normalband bei zugleich niedrigem Ruhepuls " +
+                "(Wochenmittel ${f(m.rhrWeekZ)} SD) — das Muster spricht eher für hohe parasympathische Aktivität als für Ermüdung " +
+                "und begrenzt die Ampel deshalb nicht"
+            NoteCode.INFECTION_PATTERN -> "HRV deutlich unter und Ruhepuls deutlich über deiner Basis, am zweiten Morgen " +
+                "in Folge — möglicher beginnender Infekt; heute keine Intensität, auf Symptome achten"
+            NoteCode.INJURY_REPORTED -> "Beschwerden angegeben (${if ((m.subjectiveInjury ?: 0.0) >= 4) "verletzt" else "deutlich"}) " +
+                "— heute keine Intensität; belaste nur, was schmerzfrei geht"
+            NoteCode.TEST_DUE -> (r.progression.daysSinceTest?.let { "letzter Leistungstest vor $it Tagen" }
+                ?: "kein Leistungstest in den geladenen Daten") +
+                " — heute wäre ein guter Tag dafür, gern anstelle der geplanten Qualitätseinheit: nach dem Einfahren " +
+                "3 min und 12 min maximal mit 30 min locker dazwischen, oder 20 min maximal. Ohne Test sinkt die eFTP " +
+                "nur, weil niemand an die Grenze geht"
             NoteCode.ILLNESS -> "Krankheit/Infekt angegeben — Training pausieren, bis du symptomfrei bist, und danach schrittweise wieder aufbauen"
             NoteCode.HRV_ARTIFACT -> "HRV-Messung als Artefakt markiert — sie fließt heute nicht in den Score ein, die übrigen Komponenten tragen ihn"
             NoteCode.EXTERNAL_CAUSE -> "HRV-Absenkung extern verursacht (${confLabel(m)}) — kein Signal für Trainingsüberlastung; " +
@@ -446,7 +670,7 @@ object SnapshotMapper {
                 (if (mins != null) ", $mins min" else "") + "."
         else "Heute wurde bereits trainiert" + (if (mins != null) ": $mins min" else "") +
                 (lh.today?.let { ", Last ${it.load}" } ?: "") + "."
-        parts += "Der Score ${r.score} stammt aus den Nachtwerten und beschreibt deine Bereitschaft von heute früh, also vor dieser Einheit."
+        parts += "Der Score ${r.baseScore} stammt aus den Nachtwerten und beschreibt deine Bereitschaft von heute früh, also vor dieser Einheit."
         /* Keine starre 48-h-Regel mehr: ob ein zweiter Qualitätstag passt, entscheiden die
            Morgenwerte — begrenzt nur durch die Blockgrenze. */
         parts += if (lh.hardToday) {
@@ -471,6 +695,14 @@ object SnapshotMapper {
         Marker.D300 -> "Kraft mittel"
         Marker.D600 -> "Kraft lang"
         Marker.LC_EFFICIENCY -> "Kraft-Effizienz"
+        Marker.HR_AT_POWER -> "Puls bei gleicher Leistung"
+    }
+
+    /** „zuletzt vor 75 Tagen“ bzw. „in den geladenen 288 Tagen keiner“. */
+    private fun lastTestText(p: Progression): String = when {
+        p.daysSinceTest != null -> "letzter Maximaltest vor ${p.daysSinceTest} Tagen"
+        p.historyDays != null -> "kein Maximaltest in den geladenen ${p.historyDays} Tagen"
+        else -> "kein Maximaltest in den Daten"
     }
 
     private fun durationNote(k: DurationKey) = when (k) {
@@ -485,8 +717,8 @@ object SnapshotMapper {
         ProgressionVerdict.INSUFFICIENT -> {
             val miss = mutableListOf<String>()
             if (p.dose == null) miss += "CTL-Vergleich fehlt (heute ${i0(p.ctlNow)}, vor ${p.windowDays} Tagen ${i0(p.ctlPrev)})"
-            if (Marker.EFTP !in p.markersUsed) miss += if (p.eftpSuppressedNoAttempt)
-                "eFTP-Rückgang nicht bewertet — kein maximaler Antritt im aktuellen Fenster"
+            if (Marker.EFTP !in p.markersUsed) miss += if (p.eftpSuppressedNoAttempt || p.eftpSuppressedNoPrevAttempt)
+                "eFTP nicht bewertet — ${lastTestText(p)}"
             else "eFTP-Werte: ${p.diag.eftpValues} in beiden Fenstern — intervals.icu setzt sie nur bei maximalen Antritten"
             if (p.efDeltaPct == null) miss += "aerobe Vergleichseinheiten: ${p.efNPrev} im älteren / ${p.efN} im aktuellen Fenster, mindestens 2 je Zeitraum nötig"
             PLevel("#8A97A8", "Noch zu wenig vergleichbare Daten", miss.joinToString(". ") + ".")
@@ -502,11 +734,22 @@ object SnapshotMapper {
         ProgressionVerdict.LOAD_UP_RESPONSE_DOWN -> PLevel("#FF5C5C", "Last steigt, Antwort fällt",
             "Klassisches Muster unzureichender Erholung: mehr Dosis, weniger Wirkung. Eine Entlastungswoche ist hier meist produktiver als weiteres Draufsatteln.")
         ProgressionVerdict.DELOAD_WORKS -> PLevel("#3DDC97", "Entlastung wirkt",
-            "Last gesunken, Leistung gehalten oder verbessert — genau das erwartete Bild in Deload oder Taper.")
+            "Last gesunken, Antwortmarker gestiegen — genau das erwartete Bild in Deload oder Taper.")
+        ProgressionVerdict.LOAD_DOWN_HOLDING -> PLevel("#8A97A8", "Weniger Last, Marker unverändert",
+            "Die Last liegt unter der des Vergleichszeitraums, keiner der Antwortmarker bewegt sich über das Rauschband hinaus. " +
+                "Kurzfristig ist das unbedenklich; hält es über mehrere Vergleiche an, fehlt für weiteren Formaufbau der Reiz.")
+        ProgressionVerdict.RESPONSE_DOWN -> PLevel("#FF5C5C", "Gleiche Last, Antwort fällt",
+            "Die Last ist unverändert, die Antwortmarker geben nach. Das spricht eher für fehlende Erholung, einen Infekt oder " +
+                "zu wenig Energiezufuhr als für fehlenden Reiz — erst Schlaf, Gesundheit und Ernährung prüfen, dann die Last.")
         ProgressionVerdict.DETRAINING -> PLevel("#FFC53D", "Detraining-Tendenz",
             "Last und Antwort fallen gemeinsam. Wenn das keine geplante Pause ist, fehlt Reiz.")
         ProgressionVerdict.PLATEAU -> PLevel("#FFC53D", "Plateau",
-            "Weder Last noch einer der Antwortmarker bewegt sich über das Rauschband hinaus. Für einen bereits gut Trainierten sind " +
+            /* „Keiner bewegt sich" stimmt nur, wenn wirklich keiner über seinem Band liegt (FLAT). Bei
+               einem schwachen Einzelmarker oder gegenläufigen Markern (am Gerät: eFTP −8,7 %, Kraft
+               kurz +25,9 %) widerspräche der Satz den Zeilen direkt darunter. */
+            (if (p.responseBasis == ResponseBasis.FLAT || p.responseBasis == ResponseBasis.NONE)
+                "Weder Last noch einer der Antwortmarker bewegt sich über das Rauschband hinaus. "
+            else "Die Last ist unverändert und die Antwortmarker zeigen zusammen keine belegbare Richtung. ") + "Für einen bereits gut Trainierten sind " +
                 "sechs Wochen ohne messbare Änderung nicht ungewöhnlich — substanzielle Sprünge liegen eher bei acht bis zwölf Wochen.")
     }
 
@@ -526,13 +769,38 @@ object SnapshotMapper {
         if (p.decliners.isNotEmpty()) text += " Rückläufig: ${p.decliners.joinToString(", ") { markerName(it) }}."
         if (p.markersUsed.isNotEmpty()) text += " Ausgewertete Marker: ${p.markersUsed.joinToString(", ") { markerName(it) }}."
         /* Ohne diesen Satz sähe das Verschwinden eines Markers wie ein Fehler aus. */
-        if (p.noAttemptMarkers.isNotEmpty()) text += " Nicht bewertet, weil im aktuellen Zeitraum kein " +
-            "Maximalversuch dieser Dauer gefahren wurde: ${p.noAttemptMarkers.joinToString(", ") { markerName(it) }} — " +
-            "ein niedrigerer Bestwert aus längeren Intervallen ist kein Leistungsverlust."
+        if (p.noAttemptMarkers.isNotEmpty()) text += " Nicht bewertet, weil auf der entscheidenden Seite kein " +
+            "Maximalversuch lag: ${p.noAttemptMarkers.joinToString(", ") { markerName(it) }} — Bestwerte aus nach Plan " +
+            "gefahrenen Intervallen zeigen weder einen Verlust noch einen Zuwachs."
         if (p.deloadNow) text += " Aktuelle Woche ist eine Entlastungswoche (< 70 % der letzten vier Wochen) — im Trend berücksichtigt."
+        if (p.weightLossFast) {
+            text += " Dein Gewicht fällt derzeit um ${f(p.weightTrendKgPerWeek?.let { abs(it) }, 2)} kg je Woche " +
+                "(${f(p.weightTrendPctPerWeek?.let { abs(it) }, 2)} %) — mehr als etwa 0,7 % je Woche geht erfahrungsgemäß auf " +
+                "Kosten von Leistung und Anpassung."
+            /* Genau dort, wo die Antwort ausbleibt, gehört die naheliegende Erklärung hin. */
+            if (p.hrvChronWarning || p.verdict == ProgressionVerdict.LOAD_UP_RESPONSE_DOWN ||
+                p.verdict == ProgressionVerdict.RESPONSE_DOWN || p.verdict == ProgressionVerdict.STIMULUS_PENDING)
+                text += " Bei diesem Bild ist zu wenig verfügbare Energie die naheliegendste Erklärung — noch vor zu wenig Erholung."
+        }
         if (p.hrvChronWarning)
             text += " Zusätzliche Warnung: HRV-Chronik ${f(p.hrvChronDeltaPct)} % bei steigender Last — Zeichen für Maladaptation."
         return text
+    }
+
+    /**
+     * Trittfrequenz der aeroben Einheiten je Fenster. Höhere Frequenz kostet bei gleicher
+     * Leistung mehr Herzfrequenz — ob das herausgerechnet werden konnte, gehört sichtbar dazu.
+     */
+    private fun cadenceNote(p: Progression): String {
+        val prev = p.efCadPrev; val now = p.efCadNow
+        if (prev == null || now == null) return ""
+        val span = "Ø ${i0(prev)} → ${i0(now)} rpm"
+        return when {
+            p.efCadenceAdjusted -> ", trittfrequenzbereinigt ($span)"
+            // zu wenige Einheiten oder zu wenig Streuung, um den eigenen Kadenzeffekt zu schätzen
+            abs(now - prev) >= 3 -> ", Trittfrequenz $span nicht bereinigt — eingeschränkt vergleichbar"
+            else -> ", Trittfrequenz $span"
+        }
     }
 
     private fun deltaKind(v: Double?, goodUp: Boolean, dead: Double): String = when {
@@ -545,7 +813,9 @@ object SnapshotMapper {
     private fun deltaText(v: Double?, unit: String, thin: Boolean = false) =
         v?.let { "${sgn(it)}${f(it)}$unit" + if (thin) "°" else "" }
 
-    private fun mapProgression(p: Progression, cfg: AnalysisConfig): Snapshot.Progression {
+    private fun openOld0(p: Progression) = p.torqueScan?.missing ?: 0
+
+    private fun mapProgression(p: Progression, cfg: AnalysisConfig, ramp7: Double? = null): Snapshot.Progression {
         val level = progressionLevel(p)
         if (!p.ok) return Snapshot.Progression(false, p.windowDays, cfg.cycles, level.title, progressionText(p), level.color)
 
@@ -555,17 +825,38 @@ object SnapshotMapper {
             p.eftpNow == null && p.eftpPrev == null -> "keine eFTP-Werte — setzt intervals.icu nur bei maximalen Antritten"
             p.eftpPrev == null -> "kein eFTP im älteren Zeitraum"
             p.eftpNow == null -> "kein eFTP im aktuellen Zeitraum"
-            p.eftpSuppressedNoAttempt -> "nicht getestet — im aktuellen Zeitraum kein maximaler Antritt. " +
-                "intervals.icu hebt eFTP nur dabei an und lässt ihn sonst zerfallen, der niedrigere Wert ist also kein Leistungsverlust"
+            p.eftpSuppressedNoAttempt -> "nicht getestet (${lastTestText(p)}). Nach Plan gefahrene Einheiten sind keine " +
+                "Maximalversuche — die Leistung war vorgegeben. intervals.icu lässt eFTP ohne Maximalversuch zerfallen, der " +
+                "niedrigere Wert ist also kein Leistungsverlust. Aussagekräftig sind in solchen Phasen Puls bei gleicher " +
+                "Leistung, aerobe Effizienz und Entkopplung"
+            p.eftpSuppressedNoPrevAttempt -> "nicht vergleichbar — im älteren Zeitraum kein Maximaltest, der alte Wert war " +
+                "also keine Grenze. Der höhere Wert zeigt, was du jetzt mindestens leistest, aber nicht, dass du besser " +
+                "geworden bist (${lastTestText(p)})"
             else -> null
         }
         rows += Snapshot.Row("Leistung", "bestes eFTP je ${p.windowDays} Tage",
             if (p.eftpPrev != null) "${p.eftpPrev} → ${p.eftpNow} W" else (p.eftpNow?.let { "$it W" } ?: ""),
             deltaText(p.eftpDeltaPct, " %"), deltaKind(p.eftpDeltaPct, true, p.eftpBand), eftpReason)
 
+        /* Relative Leistung: nur Anzeige. Der Rückgang eines ungetesteten eFTP bleibt auch hier
+           unbewertet — dieselbe Regel wie in der Zeile darüber. */
+        if (p.eftpPerKgNow != null) {
+            val delta = if (p.eftpSuppressedNoAttempt || p.eftpSuppressedNoPrevAttempt || p.eftpPerKgPrev == null) null
+                else (p.eftpPerKgNow / p.eftpPerKgPrev - 1) * 100
+            rows += Snapshot.Row("Leistung relativ",
+                "eFTP je kg, Gewicht " + (if (p.weightPrev != null) "${f(p.weightPrev)} → " else "") + "${f(p.weightNow)} kg",
+                (if (p.eftpPerKgPrev != null) "${f(p.eftpPerKgPrev, 2)} → " else "") + "${f(p.eftpPerKgNow, 2)} W/kg",
+                deltaText(delta, " %"), deltaKind(delta, true, p.eftpBand),
+                when {
+                    delta != null -> null
+                    p.eftpPerKgPrev == null -> "noch kein Gewicht im älteren Zeitraum"
+                    else -> "nicht getestet — siehe Leistung"
+                })
+        }
+
         rows += Snapshot.Row("Aerobe Effizienz",
             "NP/HF, aerobe Einheiten (n=${p.efNPrev}→${p.efN})" +
-                (if (p.efIntensityAdjusted) ", intensitätsbereinigt" else "") + when (p.efEnvironment) {
+                (if (p.efIntensityAdjusted) ", intensitätsbereinigt" else "") + cadenceNote(p) + when (p.efEnvironment) {
                 EfEnvironment.MIXED_ADJUSTED -> ", Rolle/Straße bereinigt"
                 EfEnvironment.INDOOR -> ", nur Rolle"
                 EfEnvironment.MIXED_RAW -> ", Rolle/Straße gemischt und nicht bereinigbar — eingeschränkt vergleichbar"
@@ -580,7 +871,21 @@ object SnapshotMapper {
                 else -> null
             })
 
-        rows += Snapshot.Row("Belastung", "CTL, Rampe ${f(p.rampPerWeek)}/Woche",
+        p.hrAtPower.let { h ->
+            rows += if (h != null) Snapshot.Row("Puls bei gleicher Leistung",
+                "gleichmäßige Abschnitte um ${h.refWatts} W" + (if (h.indoor) " auf der Rolle" else " draußen") +
+                    " (${h.blocksNow} Abschnitte aus ${h.sessionsNow} Einheiten, verglichen mit ${h.sessionsPrev}), " +
+                    "Rauschband ±${f(h.band)} % — weniger Puls ist besser",
+                "${f(h.hrPrev, 0)} → ${f(h.hrNow, 0)} bpm",
+                deltaText(h.deltaPct, " %"), deltaKind(h.deltaPct, true, h.band), null)
+            else Snapshot.Row("Puls bei gleicher Leistung", "gleichmäßige Abschnitte gleicher Leistung aus beiden Zeiträumen",
+                "", null, "none",
+                if (openOld0(p) > 0) "wird gerade geladen …"
+                else "zu wenige gleichmäßige Abschnitte gleicher Leistung in beiden Zeiträumen")
+        }
+
+        rows += Snapshot.Row("Belastung", "CTL, Rampe ${f(p.rampPerWeek)}/Woche im Fenstermittel" +
+                (ramp7?.let { ", letzte 7 Tage ${sgn(it)}${f(it)}" } ?: ""),
             if (p.ctlPrev != null) "${f(p.ctlPrev, 0)} → ${f(p.ctlNow, 0)}" else "",
             deltaText(p.ctlDeltaPct, " %"), deltaKind(p.ctlDeltaPct, true, 3.0),
             if (p.ctlDeltaPct == null) "kein CTL-Vergleichswert" else null)
@@ -600,11 +905,13 @@ object SnapshotMapper {
             d.suppressedNoAttempt ->
                 "nicht getestet — im aktuellen Zeitraum kein Maximalversuch über diese Dauer. Der Bestwert stammt " +
                 "aus längeren Intervallen und ist kein Leistungsverlust. Für einen belastbaren Vergleich: ${lcHowTo(d.key)}"
+            d.suppressedNoPrevAttempt ->
+                "nicht vergleichbar — im älteren Zeitraum kein Maximalversuch über diese Dauer. Der höhere Wert zeigt, was " +
+                "du jetzt mindestens leistest, aber nicht, dass du besser geworden bist. Nach Plan gefahrene Intervalle " +
+                "zählen nicht als Versuch. Für einen belastbaren Vergleich: ${lcHowTo(d.key)}"
             d.attemptsPrev == 0 || d.attemptsNow == 0 -> {
                 val w = if (d.attemptsPrev == 0) "älteren" else "aktuellen"
-                if ((d.deltaPct ?: 0.0) > 0)
-                    "kein Maximalversuch im $w Zeitraum — dass es aufwärts geht, ist damit belegt, die Höhe des Zuwachses nicht"
-                else "kein Maximalversuch im $w Zeitraum — der Vergleich ist nur eingeschränkt belastbar"
+                "kein Maximalversuch im $w Zeitraum — der Vergleich ist nur eingeschränkt belastbar"
             }
             else -> null
         }
@@ -623,7 +930,7 @@ object SnapshotMapper {
         }
         if (p.decNow != null || p.decPrev != null) {
             rows += Snapshot.Row("Aerobe Entkopplung",
-                "HF-Leistungs-Decoupling (Seiler), lange Einheiten (n=${p.decNPrev}→${p.decN}) — je niedriger, desto besser",
+                "HF-Leistungs-Entkopplung (Pw:Hr nach Friel), lange gleichmäßige Einheiten (n=${p.decNPrev}→${p.decN}) — je niedriger, desto besser",
                 if (p.decPrev != null) "${f(p.decPrev)} → ${f(p.decNow)} %" else "${f(p.decNow)} %",
                 p.decDeltaPp?.let { "${sgn(it)}${f(it)} Pp" }, deltaKind(p.decDeltaPp, false, p.decBand),
                 if (p.decDeltaPp == null) "zu wenige lange aerobe Einheiten" else null)
@@ -639,20 +946,23 @@ object SnapshotMapper {
         }
         if (p.decliners.isNotEmpty() || p.hrvChronDeltaPct != null) {
             p.hrvChronDeltaPct?.let {
-                rows += Snapshot.Row("HRV-Chronik", "28-Tage-Mittel Ln-rMSSD",
+                rows += Snapshot.Row("HRV-Chronik", "28-Tage-Mittel Ln-rMSSD, Rauschband ±${f(p.hrvChronBand)} %",
                     "${f(p.hrvChronPrev, 0)} → ${f(p.hrvChronNow, 0)} ms",
-                    deltaText(it, " %"), deltaKind(it, true, 3.0), null)
+                    deltaText(it, " %"), deltaKind(it, true, p.hrvChronBand), null)
             }
         }
 
         val chips = buildList {
             p.ctlDeltaPct?.let { add(Snapshot.Chip("Belastung · CTL", deltaText(it, " %")!!, deltaKind(it, true, 3.0))) }
-            p.eftpDeltaPct?.let { add(Snapshot.Chip("Leistung · eFTP", deltaText(it, " %")!!, deltaKind(it, true, p.eftpBand))) }
+            val e = p.eftpDeltaPct
+            if (e != null) add(Snapshot.Chip("Leistung · eFTP", deltaText(e, " %")!!, deltaKind(e, true, p.eftpBand)))
+            else if (p.eftpSuppressedNoAttempt || p.eftpSuppressedNoPrevAttempt) add(Snapshot.Chip("Leistung · eFTP", "nicht getestet", "none"))
+            p.hrAtPower?.let { add(Snapshot.Chip("Puls · gleiche Watt", deltaText(it.deltaPct, " %")!!, deltaKind(it.deltaPct, true, it.band))) }
             if (size < 3) p.efDeltaPct?.let { add(Snapshot.Chip("Effizienz · NP/HF", deltaText(it, " %")!!, deltaKind(it, true, p.efBand))) }
             val lc = p.durations.firstOrNull { !it.thin && it.deltaPct != null }
                 ?: p.durations.firstOrNull { it.deltaPct != null }
             if (size < 3 && lc != null) add(Snapshot.Chip("Kraft", deltaText(lc.deltaPct, " %")!!, deltaKind(lc.deltaPct, true, lc.band)))
-            if (size < 3) p.hrvChronDeltaPct?.let { add(Snapshot.Chip("HRV-Chronik", deltaText(it, " %")!!, deltaKind(it, true, 3.0))) }
+            if (size < 3) p.hrvChronDeltaPct?.let { add(Snapshot.Chip("HRV-Chronik", deltaText(it, " %")!!, deltaKind(it, true, p.hrvChronBand))) }
         }.take(3)
 
         val distNote = p.share12?.let {

@@ -7,6 +7,8 @@ import androidx.compose.ui.unit.sp
 import androidx.glance.GlanceId
 import androidx.glance.GlanceModifier
 import androidx.glance.GlanceTheme
+import androidx.glance.LocalContext
+import androidx.glance.LocalSize
 import androidx.glance.action.actionStartActivity
 import androidx.glance.action.clickable
 import androidx.glance.appwidget.GlanceAppWidget
@@ -24,6 +26,8 @@ import androidx.glance.text.TextStyle
 import androidx.glance.unit.ColorProvider
 import com.readiness.app.MainActivity
 import com.readiness.app.data.SnapshotStore
+import com.readiness.app.data.isCurrentDay
+import java.time.LocalDate
 
 /**
  * Minimales Widget: nur die Zahl, vollflächig in der Ampelfarbe.
@@ -35,27 +39,39 @@ import com.readiness.app.data.SnapshotStore
  */
 class ScoreMiniWidget : GlanceAppWidget() {
 
-    override val sizeMode = SizeMode.Single
+    /* Exact statt Single: die Schrift richtet sich nach der TATSÄCHLICHEN Feldgröße, und die
+       unterscheidet sich je Launcher und Raster deutlich (siehe [WidgetText]). */
+    override val sizeMode = SizeMode.Exact
 
     override suspend fun provideGlance(context: Context, id: GlanceId) {
         val snap = SnapshotStore(context).load()
-        val accent = runCatching { Color(android.graphics.Color.parseColor(snap?.colorHex ?: "#8A97A8")) }
-            .getOrDefault(Color(0xFF8A97A8))
+        // Veralteter Stand (nicht von heute): neutrales Grau statt Ampelfarbe, ohne Zusatztext
+        val stale = snap != null && !isCurrentDay(snap.updatedAt, LocalDate.now())
+        val accent = if (stale) Color(0xFF8A97A8)
+            else runCatching { Color(android.graphics.Color.parseColor(snap?.colorHex ?: "#8A97A8")) }
+                .getOrDefault(Color(0xFF8A97A8))
+        val label = snap?.score?.toString() ?: "–"
         provideContent {
             GlanceTheme {
+                val size = LocalSize.current
+                val fontScale = LocalContext.current.resources.configuration.fontScale
                 Box(
                     GlanceModifier.fillMaxSize().background(accent).cornerRadius(24.dp)
                         .clickable(actionStartActivity<MainActivity>()),
                     contentAlignment = Alignment.Center,
                 ) {
                     Text(
-                        snap?.score?.toString() ?: "–",
-                        style = TextStyle(ColorProvider(Color(0xFF04121C)), 40.sp, FontWeight.Bold),
+                        label, maxLines = 1,
+                        style = TextStyle(ColorProvider(Color(0xFF04121C)),
+                            WidgetText.fitSp(size.width.value, size.height.value, label.length, fontScale, MAX_SP).sp,
+                            FontWeight.Bold),
                     )
                 }
             }
         }
     }
+
+    private companion object { const val MAX_SP = 40f }
 }
 
 class ScoreMiniWidgetReceiver : GlanceAppWidgetReceiver() {

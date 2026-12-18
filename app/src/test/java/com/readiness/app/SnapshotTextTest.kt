@@ -19,7 +19,8 @@ class SnapshotTextTest {
     @Test fun titelJeAmpel() {
         assertEquals("Grünes Licht für Intensität", snap(evaluate()).recoTitle)
         assertEquals("Nur Grundlage / Z2", snap(evaluate(wl = wellnessSeries().today { it.copy(hrv = 32.0) })).recoTitle)
-        assertEquals("Ruhetag empfohlen", snap(evaluate(wl = wellnessSeries(ctl = 60.0, atl = 85.0))).recoTitle)
+        assertEquals("Ruhetag empfohlen", snap(evaluate(
+            wl = wellnessSeries(ctl = 60.0, atl = 85.0).today { it.copy(restingHr = 48.0) })).recoTitle)
         assertEquals("Zu wenig Daten", snap(evaluate(wl = emptyList())).recoTitle)
         assertEquals("Qualitätseinheit erledigt", snap(evaluate(listOf(
             ride(0, 72.0, 0.84, 3600.0, mapOf(4 to 1200), "VirtualRide", torqueWork = 1200)))).recoTitle)

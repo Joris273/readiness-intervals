@@ -6,6 +6,33 @@ import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
+ * Tageslast je Datum — EINE Quelle für Serie, Monotonie, ACWR, Wochenlasten und Diagramm.
+ *
+ * Maßgeblich ist die Tageslast der Wellness-Reihe ([WellnessDay.load]): aus ihr rechnet
+ * intervals.icu CTL und ATL, sie passt also per Konstruktion zur Form. Nur wo sie fehlt
+ * (alter Cache, Lücke in der Reihe), gilt die Summe der Einheiten des Tages.
+ */
+object DayLoads {
+    /**
+     * @param today ab diesem Tag gilt die Wellness-Last NICHT: intervals.icu trägt für heute und
+     *   die folgenden Tage die Last der GEPLANTEN Einheiten aus dem Kalender ein (Prognose von
+     *   Fitness und Form), bis die echte Einheit hochgeladen ist. Am Gerät gesehen: Plan „Rolle,
+     *   Last 40" für heute, keine Einheit — die App meldete „Einheit erledigt". Für heute zählen
+     *   deshalb nur die hochgeladenen Einheiten. `null` nur in Tests ohne Planlast.
+     */
+    fun byDate(wellness: List<WellnessDay>, sessions: List<Session>, today: LocalDate?): Map<String, Double> {
+        val todayIso = today?.toString()
+        val out = HashMap<String, Double>()
+        sessions.forEach { out[it.localDate] = (out[it.localDate] ?: 0.0) + it.trainingLoad }
+        wellness.forEach { w ->
+            if (todayIso != null && w.date >= todayIso) return@forEach
+            w.load?.takeIf { it.isFinite() && it >= 0 }?.let { out[w.date] = it }
+        }
+        return out
+    }
+}
+
+/**
  * Belastungshistorie: Trainingstage in Folge, Foster-Monotonie, harte Reize.
  */
 object LoadHistoryAnalyzer {
@@ -29,7 +56,8 @@ object LoadHistoryAnalyzer {
      *   zusammen mit einem harten Vortag der Anlass für einen Ruhetag
      */
     fun analyze(sessions: List<Session>, ctl: Double?, hrvRecoveryAlarm: Boolean, today: LocalDate,
-                p: ScoringParams = ScoringParams.DEFAULT, formPct: Double? = null): LoadHistory {
+                p: ScoringParams = ScoringParams.DEFAULT, formPct: Double? = null,
+                dayLoads: Map<String, Double>? = null): LoadHistory {
         val lp = p.load
         val byDay = HashMap<Int, DayLoad>()
         sessions.forEach { s ->
@@ -37,7 +65,6 @@ object LoadHistoryAnalyzer {
             if (ago < 0 || ago > 10) return@forEach
             val o = byDay.getOrPut(ago) { DayLoad() }
             o.load += s.trainingLoad
-            o.durationSec += s.movingTimeSec
             val isBike = s.type in Zones.CYCLING
             val isRun = s.type in Zones.RUNNING
             /* Zonen und Intensität nur aus Sportarten mit belastbaren Zonen. E-Bike,
@@ -56,9 +83,20 @@ object LoadHistoryAnalyzer {
                 }
             }
         }
+        /* Die TAGESLAST kommt, wo vorhanden, aus der Wellness-Reihe — dieselbe Zahl, aus der
+           intervals.icu CTL und ATL rechnet. Die Summe aller Aktivitäten weicht davon ab:
+           Sportarten, die dort nicht zur Fitness zählen (E-Bike, Krafttraining, Gehen), machten
+           aus einem Ruhetag einen Trainingstag und verlängerten die Serie. Zonen und Reizart
+           stammen weiter aus den Einheiten. */
+        if (dayLoads != null) for (ago in 0..10) {
+            val l = dayLoads[today.minusDays(ago.toLong()).toString()] ?: continue
+            if (l > 0 || byDay.containsKey(ago)) byDay.getOrPut(ago) { DayLoad() }.load = l
+        }
 
         val ctlSafe = if (ctl != null && ctl > 0) ctl else lp.ctlFallback
         fun isTrain(o: DayLoad?) = o != null && o.load >= max(lp.trainMinLoad, lp.trainShareCtl * ctlSafe)
+        /** Tag mit echter Belastung — nur solche Tage verlängern die Serie. */
+        fun isLoadDay(o: DayLoad?) = o != null && o.load >= max(lp.trainMinLoad, lp.streakShareCtl * ctlSafe)
 
         fun reasons(o: DayLoad?): List<HardReason> {
             if (o == null) return emptyList()
@@ -82,7 +120,7 @@ object LoadHistoryAnalyzer {
 
         /* Plausibilitätsregel: ein Tag, der nicht einmal als Trainingstag zählt, kann kein
            harter Trainingstag sein. */
-        fun isHard(o: DayLoad?) = isTrain(o) && reasons(o).isNotEmpty()
+        fun isHard(o: DayLoad?): Boolean = isTrain(o) && reasons(o).isNotEmpty()
         fun isBig(o: DayLoad?) = o != null && o.load >= lp.bigShareCtl * ctlSafe
 
         /* Reiztyp bestimmen. Ein VO2max-Block und eine Schwelleneinheit belasten
@@ -120,11 +158,29 @@ object LoadHistoryAnalyzer {
 
         val todayO = byDay[0]
         val yO = byDay[1]
+        /* „Heute schon trainiert" ist eine Frage an die ANZEIGE, nicht an die Belastungsregeln: eine
+           echte Rad- oder Laufeinheit von einiger Dauer ist erledigt, auch wenn sie locker war (am
+           Gerät: 30 min Rolle in Z1, Last 11 — die Ampel blieb grün, als wäre nichts passiert).
+           Serie, harter Tag und großer Tag bleiben an der Mindestlast; ein E-Bike-Weg zählt nicht. */
+        val sessionToday = sessions.any { s ->
+            Stats.daysBefore(s.localDate, today) == 0 && (s.type in Zones.CYCLING || s.type in Zones.RUNNING) &&
+                s.movingTimeSec >= lp.doneMinMovingSec
+        }
         val hardY = isHard(yO)
         val bigY = isBig(yO)
 
+        /* SERIE: Belastungstage seit dem letzten echten Ruhetag. Ein lockerer Tag (Trainingstag,
+           aber unter der Belastungsschwelle und ohne Qualitätsreiz) unterbricht die Serie nicht,
+           zählt aber auch nicht mit — sonst wäre tägliches Pendeln mit zwei Ausfahrten am
+           Wochenende eine Dauerserie und die Ampel nie grün. */
         var consec = 0
-        for (i in 1..10) { if (isTrain(byDay[i])) consec++ else break }
+        var streakSpan = 0
+        for (i in 1..10) {
+            val o = byDay[i]
+            if (!isTrain(o)) break
+            streakSpan = i
+            if (isLoadDay(o) || isHard(o)) consec++
+        }
 
         /* Aufeinanderfolgende Qualitätstage — Grundlage der Blockbegrenzung.
            Gezählt wird ab dem letzten Tag MIT Reiz: solange heute noch nicht trainiert
@@ -132,6 +188,8 @@ object LoadHistoryAnalyzer {
         var qStreak = 0
         val qStart = if (isHard(byDay[0])) 0 else 1
         for (i in qStart..10) { if (isHard(byDay[i])) qStreak++ else break }
+        var qMorning = 0
+        for (i in 1..10) { if (isHard(byDay[i])) qMorning++ else break }
 
         /* Foster-Monotonie über die sieben ABGESCHLOSSENEN Tage. Der heutige Tag ist morgens
            eine Null und nach dem Training ein Wert — mit ihm schwankte die Monotonie
@@ -165,28 +223,30 @@ object LoadHistoryAnalyzer {
         if (highMonotony && weekLoad > chronic) { ded += 6; notes += LoadNoteCode.HIGH_MONOTONY }
         ded = min(lp.deductionCap, ded)
 
-        /* Lange Serie: ein Ruhetag ist fällig. ERZWUNGEN wird er aber nur mit einem zweiten
-           Signal — mehrere Qualitätstage in der Serie, monotone Belastung, ein bestätigter
-           HRV-Alarm oder tiefe Ermüdung. Sechs lockere Tage allein sind kein Grund für
-           „Ruhetag empfohlen", nur für einen Deckel auf die Intensität. */
-        val qualityInStreak = (1..consec).count { isHard(byDay[it]) }
+        /* Lange Serie oder monotone Überlast: ein Ruhetag ist FÄLLIG (Gelb). ERZWUNGEN (Rot)
+           wird er nur, wenn ein MESSWERT die Belastung bestätigt — der bestätigte HRV-Alarm.
+           Früher genügten dafür Merkmale der Belastung selbst (zwei Qualitätstage in der Serie,
+           Monotonie, tiefe Form). Das zählte dieselbe Last doppelt und widersprach dem
+           Leitsatz, dass die gemessene Erholung entscheidet: an echten Daten waren von 68
+           erzwungenen Ruhetagen 29 Tage mit unauffälliger HRV und unauffälligem Ruhepuls, und
+           die Einheiten dieser Tage zeigten weder schlechtere Effizienz noch Entkopplung. */
+        val qualityInStreak = (1..streakSpan).count { isHard(byDay[it]) }
         val longStreak = consec >= lp.streakRestDays
-        val streakEvidence = qualityInStreak >= 2 || highMonotony || hrvRecoveryAlarm ||
-            (formPct != null && formPct < p.form.corroborateBelowPct)
+        val monotonyOverload = highMonotony && consec >= 5 && weekLoad > chronic
+        val restIndicated = longStreak || monotonyOverload
+        val forceRest = (restIndicated && hrvRecoveryAlarm) || (hardY && hrvRecoveryAlarm)
 
         return LoadHistory(
             deduction = ded, notes = notes, consecutiveDays = consec,
             hardYesterday = hardY, bigYesterday = bigY, monotony = monotony, weekLoad = weekLoad,
             capIntensity = hardY || bigY,
-            // Ruhetag nur bei konvergenter Evidenz, nicht mechanisch
-            forceRest = (longStreak && streakEvidence) || (hardY && hrvRecoveryAlarm) ||
-                (highMonotony && consec >= 5 && weekLoad > chronic),
-            restDayDue = longStreak && !streakEvidence,
+            forceRest = forceRest,
+            restDayDue = restIndicated && !forceRest,
             qualityDaysInStreak = qualityInStreak,
             hardReasons = hardWhy, yesterday = stat(yO),
-            trainedToday = isTrain(todayO), hardToday = isHard(todayO),
+            trainedToday = isTrain(todayO) || sessionToday, hardToday = isHard(todayO),
             todayReasons = if (isHard(todayO)) reasons(todayO) else emptyList(), today = stat(todayO),
-            qualityStreak = qStreak, yesterdayType = typeOf(yO), todayType = typeOf(todayO),
+            qualityStreak = qStreak, qualityStreakMorning = qMorning, yesterdayType = typeOf(yO), todayType = typeOf(todayO),
             yesterdaySeverity = severity,
         )
     }

@@ -184,16 +184,20 @@ object Streams {
         // höchstes 30-Sekunden-Mittel des Drehmoments (Nm = 9,549 × W / rpm)
         var peak: Double? = null
         if (s.n >= 30) {
-            val tS = DoubleArray(s.n + 1); val vS = DoubleArray(s.n + 1)
+            val tS = DoubleArray(s.n + 1); val vS = DoubleArray(s.n + 1); val mS = DoubleArray(s.n + 1)
             for (i in 0 until s.n) {
                 val w = s.watts[i]; val c = s.cadence[i]
                 val ok = w.isFinite() && c.isFinite() && c >= LC_MIN_CAD && w > 0
                 tS[i + 1] = tS[i] + (if (ok) 9.549 * w / c else 0.0)
                 vS[i + 1] = vS[i] + (if (ok) 1.0 else 0.0)
+                mS[i + 1] = mS[i] + (if (w.isFinite() && c.isFinite()) 1.0 else 0.0)
             }
             for (i in 0..(s.n - 30)) {
                 if (vS[i + 30] - vS[i] < 27) continue
-                val mt = (tS[i + 30] - tS[i]) / 30.0
+                /* Wie bei den Leistungsfenstern über die GEMESSENEN Sekunden mitteln: fehlende
+                   Werte sind keine 0 Nm. Rollsekunden bleiben dagegen im Nenner — dort ist das
+                   Drehmoment tatsächlich null. */
+                val mt = (tS[i + 30] - tS[i]) / (mS[i + 30] - mS[i])
                 if (peak == null || mt > peak!!) peak = mt
             }
             if (peak != null) peak = (peak!! * 10).roundToInt() / 10.0
@@ -205,9 +209,56 @@ object Streams {
             d300 = w300.best, n300 = w300.count,
             d600 = w600.best, n600 = w600.count,
             p300 = p300, efficiency = ef, efficiencyW = efW, efficiencyHr = efHr,
-            peakTorque30s = peak, resampled = s.resampled,
+            peakTorque30s = peak, resampled = s.resampled, blocks = steadyBlocks(s),
         )
     }
+
+    /**
+     * GLEICHMÄSSIGE BLÖCKE für den Puls bei gleicher Leistung (submaximaler Marker, siehe
+     * [HrAtPower]). Ein Block ist ein Abschnitt von mindestens [BLOCK_MIN_SEC], in dem das
+     * gleitende 30-s-Mittel der Leistung höchstens ±[BLOCK_TOL] um das Mittel der ersten Minute
+     * schwankt — auf der Rolle im ERG-Modus genau die Stufen eines Plans. Gespeichert werden
+     * mittlere Leistung und die Herzfrequenz der ZWEITEN Blockhälfte (der Puls braucht 1–3 min,
+     * um sich auf eine Stufe einzustellen) sowie die Startminute.
+     */
+    fun steadyBlocks(s: Normalized): List<SteadyBlock> {
+        val n = s.n
+        if (n < BLOCK_MIN_SEC) return emptyList()
+        val pre = DoubleArray(n + 1); val cnt = DoubleArray(n + 1)
+        for (i in 0 until n) {
+            val w = s.watts[i]; val c = s.cadence[i]
+            val ok = w.isFinite() && w > 0 && c.isFinite() && c >= LC_MIN_CAD
+            pre[i + 1] = pre[i] + (if (ok) w else 0.0); cnt[i + 1] = cnt[i] + (if (ok) 1.0 else 0.0)
+        }
+        fun mean(a: Int, b: Int): Double? { val c = cnt[b] - cnt[a]; return if (c >= 0.9 * (b - a)) (pre[b] - pre[a]) / c else null }
+        val out = mutableListOf<SteadyBlock>()
+        var i = 0
+        while (i + BLOCK_MIN_SEC <= n) {
+            val ref = mean(i, i + 60)
+            if (ref == null || ref < BLOCK_MIN_WATTS) { i += 30; continue }
+            var j = i + 30
+            while (j + 30 <= n) {
+                val m = mean(j, j + 30) ?: break
+                if (kotlin.math.abs(m - ref) > BLOCK_TOL * ref) break
+                j += 10
+            }
+            val end = minOf(n, j + 20)
+            val len = end - i
+            if (len >= BLOCK_MIN_SEC) {
+                val w = mean(i, end)
+                val h = meanHrLatter(s.hr, i, len)
+                if (w != null && h != null && h > 40) out += SteadyBlock(w.roundToInt(), h.roundToInt(), len, i / 60)
+                i = end
+            } else i += 30
+            if (out.size >= BLOCK_MAX) break
+        }
+        return out
+    }
+
+    const val BLOCK_MIN_SEC = 240
+    const val BLOCK_TOL = 0.06
+    const val BLOCK_MIN_WATTS = 80.0
+    const val BLOCK_MAX = 16
 
     /** Sekunden Drehmomentarbeit: ≥85 % FTP bei ≤70 rpm. */
     fun torqueWorkSeconds(s: Normalized, ftp: Double): Int {

@@ -25,6 +25,7 @@ data class ScoringParams(
     val load: LoadParams = LoadParams(),
     val progression: ProgressionParams = ProgressionParams(),
     val effort: EffortParams = EffortParams(),
+    val weight: WeightParams = WeightParams(),
 ) {
     /**
      * Subjektive Angaben bilden akute und chronische Belastung empfindlicher ab als die
@@ -40,9 +41,12 @@ data class ScoringParams(
     )
 
     /**
-     * Ampelschwellen. Geprüft in `MonteCarloTest` (500 Reihen, Stand der Umstellung):
-     * unauffällige Tage 6 % nicht GRÜN / 0 % ROT, nach hartem Tag 3 % ROT, echte
-     * Suppression zu 94 % erkannt. Nachjustieren nur mit `BacktestTest` auf echten Daten.
+     * Ampelschwellen. Geprüft in `MonteCarloTest` (500 Reihen, Stand 4.3):
+     * unauffällige Tage 5,8 % nicht GRÜN / 0 % ROT, nach hartem Tag 3,2 % ROT, echte
+     * Suppression (−2 SD über 5 Tage) zu 88 % erkannt. Diese Zahlen gelten für UNABHÄNGIGE
+     * Tage; mit autokorrelierter HRV (ρ = 0,4) sind es 12 % nicht GRÜN und 86 % Erkennung.
+     * Ein kleiner Effekt (−1 SD über 7 Tage) wird nur etwa in jedem zweiten Fall erkannt.
+     * Nachjustieren nur mit `BacktestTest` auf echten Daten.
      */
     data class VerdictParams(
         /** Basiswert ab hier GRÜN. */
@@ -55,6 +59,11 @@ data class ScoringParams(
         val recoverySleepSub: Int = 60,
         /** ACWR ab hier als Hinweis (kein Gate). */
         val acwrNote: Double = 1.5,
+        /**
+         * Nach einem großen Umfangstag entscheiden die Marker (wie nach einem harten Tag).
+         * `false` = früheres Verhalten: immer nur Grundlage.
+         */
+        val bigDayMarkersDecide: Boolean = true,
     )
 
     /**
@@ -84,19 +93,54 @@ data class ScoringParams(
          * die Unsicherheit des Mittels selbst (≈ SD/√7 ≈ 0,38 SD, davon rund zwei Drittel):
          * so bleibt die Fehlalarmquote bei stabiler Physiologie im niedrigen einstelligen
          * Prozentbereich, während eine echte Absenkung über mehrere Tage sicher erkannt wird.
+         *
+         * Geprüft und verworfen (Dezember 2026): 0,60. An einer Verteilung mit 11,5 %
+         * Ausreißernächten bringt das die Trennschärfe der alten Regel zurück (−1 SD über
+         * 7 Tage: 57 % statt 41 %), kostet aber bei sauberer, normalverteilter HRV 10 % statt
+         * 6 % nicht grüne Tage und an echten Daten 13,7 % statt 8,2 % „unterdrückt".
          */
         val trendSd: Double = 0.75,
+        /**
+         * Das 7-Tage-Fenster (und die Wochenmittel) mit den Ausreißergrenzen der Referenz
+         * bereinigen. `false` stellt das frühere Verhalten her — nur für Vergleichsrechnungen.
+         */
+        val trendOutlierFilter: Boolean = true,
+        /**
+         * Abstand zwischen Messtag und Referenzfenster in Tagen. 0 = die Referenz beginnt am
+         * Vortag und überlappt mit dem 7-Tage-Fenster; 7 = entkoppelt (Tage 8…67).
+         */
+        val refGapDays: Int = 0,
+        /**
+         * Mögliche parasympathische SÄTTIGUNG: HRV-7-Tage-Mittel unter dem Band, während das
+         * 7-Tage-Mittel des Ruhepulses mindestens so viele SD UNTER der eigenen Basis liegt.
+         * Dann Hinweis statt Deckel. Bewusst das Wochenmittel und dieselbe Schwelle wie
+         * [trendSd]: mit dem Tageswert (≤ −0,5 SD an jedem dritten Morgen) fiel die Erkennung
+         * echter Absenkungen in der Simulation von 91,6 % auf 81 %.
+         */
+        val lowRhrLowZ: Double = 0.75,
+        /** Infektmuster: HRV so viele SD unter und Ruhepuls so viele SD über der Basis, an zwei Morgen in Folge. */
+        val infectionHrvSd: Double = 1.5,
+        val infectionRhrZ: Double = 1.5,
+        /**
+         * Der Trend im TEILSCORE: volle Punktzahl, solange das 7-Tage-Mittel höchstens so viele
+         * SD unter der Basis liegt, an der Handlungsschwelle [trendSd] noch
+         * [trendScoreAtThreshold] Punkte, mit derselben Steigung weiter bis zum Boden. Der
+         * Teilscore ist das Minimum aus Tageswert und Trend — sonst stand bei abgesenktem
+         * 7-Tage-Mittel und unauffälligem Tageswert eine 100 neben einer gelben Ampel.
+         */
+        val trendScoreFullSd: Double = 0.25,
+        val trendScoreAtThreshold: Int = 60,
         /** Tageswert gilt als akuter Einbruch ab diesem z-Wert (Kiviniemi 2007: 1 SD) — nur als Bestätigung. */
         val acuteSd: Double = 1.0,
         /** Einzelwert darüber: ungewöhnlich hoch, möglicher Messartefakt. */
         val unusualSd: Double = 3.0,
         /** Teilscore-Deckel für ungewöhnlich hohe Einzelwerte. */
         val unusualCap: Int = 90,
-        /** Sättigung: 7-Tage-Mittel über Basis + so viele SD … */
+        /** Überaktivität (Le Meur 2013): 7-Tage-Mittel über Basis + so viele SD … */
         val saturationSd: Double = 0.75,
-        /** … bei CV-Anstieg auf das Vielfache des üblichen CV (Plews 2012) oder anderem Kontextmarker. */
+        /** … bei CV-Anstieg auf das Vielfache des üblichen CV (Flatt & Esco 2016) oder anderem Kontextmarker. */
         val cvRatio: Double = 1.5,
-        /** Teilscore-Deckel bei Verdacht auf parasympathische Sättigung. */
+        /** Teilscore-Deckel bei Verdacht auf parasympathische Überaktivität. */
         val saturationCap: Int = 80,
         /** Wochentrend: Anzeige ab 0,5 SD, Handlung ab diesem Vielfachen. */
         val weekActSd: Double = 1.5,
@@ -114,8 +158,15 @@ data class ScoringParams(
     data class FormParams(
         /** Nenner-Untergrenze, damit TSB% bei sehr kleiner CTL nicht explodiert. */
         val minCtl: Double = 20.0,
-        /** Form % darunter: Ruhetag. */
+        /** Form % darunter: tiefe Ermüdung — Ruhetag, wenn ein Messwert sie bestätigt, sonst Gelb. */
         val redBelowPct: Double = -35.0,
+        /** `false` = früheres Verhalten: tiefe Form bedeutet immer Rot, unabhängig von den Messwerten. */
+        val redNeedsCorroboration: Boolean = true,
+        /**
+         * Die Form stammt aus der letzten Wellness-Zeile VOR heute. Ist sie älter als so viele
+         * Tage (Lücke in der Reihe), wird sie angezeigt, aber nicht mehr bewertet.
+         */
+        val staleAfterDays: Int = 2,
         /** Form % darunter: bestätigt andere Befunde, verhindert einen zweiten Qualitätstag. */
         val corroborateBelowPct: Double = -25.0,
         /** Form % darüber: Hinweis auf sinkende Fitness. */
@@ -125,8 +176,8 @@ data class ScoringParams(
     data class SleepParams(
         /** Fallback-Ziel, wenn weder Bedarf noch Historie vorliegen. */
         val defaultTargetH: Double = 7.5,
-        /** Abzug, wenn die Nacht mehr als 1 h unter dem Wochenschnitt lag. */
-        val shortNightPenalty: Int = 15,
+        /** Anteil der Dauer am Schlaf-Teilscore, wenn auch ein Schlafscore vorliegt. */
+        val durationShare: Double = 0.7,
         /** Historie für Bedarf und Schlafscore-Norm in Tagen und Mindestzahl an Nächten. */
         val needHistoryDays: Int = 60,
         val needMinNights: Int = 10,
@@ -168,6 +219,24 @@ data class ScoringParams(
         val elevatedZ: Double = 1.0,
         /** Ohne Historie: Index ab hier „schlecht" (entspricht Mittel ≥ 3 von 4). */
         val elevatedAbsolute: Double = 2.0 / 3.0,
+        /** Beschwerden ab dieser Stufe („deutlich“): kein grünes Licht für Intensität. */
+        val injuryCapAt: Double = 3.0,
+        /**
+         * Verlauf (siehe [SubjectiveTrends]): Woche = letzte 7 Tage, Basis = die 35 Tage davor.
+         * „Hoch“ heißt Stufe ≥ 3 von 4. Abweichung von der eigenen Basis ab 1 SD, mindestens eine halbe
+         * Stufe — die Skala hat nur vier Stufen, kleinere Unterschiede sind Rundung.
+         */
+        val trendWeekDays: Int = 7,
+        val trendBaseDays: Int = 35,
+        val trendMinWeek: Int = 4,
+        val trendMinBase: Int = 14,
+        val trendShiftMin: Double = 0.5,
+        val trendShiftSd: Double = 1.0,
+        val highLevel: Double = 3.0,
+        /** Anhaltend: an so vielen der letzten 7 Einträge hoch (bei mindestens 5 Einträgen). */
+        val persistentDays: Int = 5,
+        /** Lang anhaltend: an so vielen der letzten 14 Einträge hoch (bei mindestens 10 Einträgen). */
+        val longDays: Int = 10,
     )
 
     /** Aktualität der Messwerte. */
@@ -194,14 +263,27 @@ data class ScoringParams(
         /** Trainingstag ab max(minLoad, trainShareCtl × CTL). */
         val trainMinLoad: Double = 20.0,
         val trainShareCtl: Double = 0.4,
-        /** Großer Umfangstag ab bigShareCtl × CTL. */
-        val bigShareCtl: Double = 1.5,
+        /** „Einheit erledigt" auch unter der Mindestlast: Rad- oder Laufeinheit ab dieser Dauer (Sekunden). */
+        val doneMinMovingSec: Double = 600.0,
+        /**
+         * BELASTUNGSTAG ab max(minLoad, streakShareCtl × CTL) — nur solche Tage (und Tage mit
+         * Qualitätsreiz) verlängern die Serie. Lockere Tage dazwischen unterbrechen sie nicht,
+         * zählen aber auch nicht: aktive Erholung ist kein weiterer Belastungstag.
+         */
+        val streakShareCtl: Double = 0.75,
+        /**
+         * Großer Umfangstag ab bigShareCtl × CTL. Die CTL ist der Tagesschnitt über ALLE Tage
+         * einschließlich der Ruhetage: wer sie mit fünf Trainingstagen je Woche hält, fährt je
+         * Einheit im Mittel schon das 1,4-Fache. Bei 1,5 galt deshalb fast jede etwas längere
+         * Normaleinheit als „sehr großer Umfangstag" und sperrte die Intensität am Folgetag.
+         */
+        val bigShareCtl: Double = 2.0,
         /** Ersatz-CTL, wenn keine vorliegt. */
         val ctlFallback: Double = 40.0,
         /** Drehmomentarbeit ab dieser Dauer gilt als Qualitätsreiz (s). */
         val torqueMinSec: Int = 480,
         val monotonyHigh: Double = 2.0,
-        /** Ab so vielen Trainingstagen in Folge ist ein Ruhetag fällig (erzwungen nur mit weiterem Signal). */
+        /** Ab so vielen Belastungstagen ohne Ruhetag ist ein Ruhetag fällig (erzwungen nur mit bestätigtem HRV-Alarm). */
         val streakRestDays: Int = 6,
         /**
          * Obergrenze des Belastungsabzugs. Er bildet nur noch ab, was CTL/ATL NICHT
@@ -242,6 +324,42 @@ data class ScoringParams(
         val consensusMin: Int = 2,
         val efIntensityMin: Double = 0.60,
         val efIntensityMax: Double = 0.85,
+        /**
+         * Aerobe Effizienz und Entkopplung setzen eine GLEICHMÄSSIGE Fahrt voraus. Die IF allein
+         * trennt das nicht: die meisten Intervalleinheiten liegen unter 0,85. Darüber gilt eine
+         * Einheit als Intervalltraining — die HF hinkt der Leistung hinterher (NP/HF zu hoch),
+         * und der Vergleich erster gegen zweite Hälfte misst den Aufbau der Einheit statt der Drift.
+         */
+        val steadyMaxZ4Share: Double = 0.10,
+        /** HRV-Chronik: Mindestband in Prozent. */
+        val minBandHrvChron: Double = 3.0,
+        /**
+         * Trittfrequenz als Störgröße der aeroben Effizienz: herausgerechnet nur ab so vielen
+         * Einheiten (beide Fenster zusammen) und so viel Streuung (rpm) — darunter ist die
+         * geschätzte Steigung Rauschen. Gemessen (2000 Reihen je Größe, Anteil der Vergleiche
+         * außerhalb des Rauschbands, roh → bereinigt): ohne echten Kadenzeffekt kostet die
+         * Bereinigung bei 10 Einheiten 18 → 24 %, bei 14 noch 17 → 21 %, bei 20 nur 16 → 18 %;
+         * mit echtem Effekt (−0,4 %/rpm, 8 rpm Unterschied) bringt sie bei 10 nichts
+         * (29 → 33 %), bei 20 dagegen 36 → 26 % und bei 28 dann 42 → 23 %.
+         * Plausibel sind wenige Promille NP/HF je rpm; alles über `efCadenceMaxSlope` gilt als
+         * Fehlschätzung und wird verworfen.
+         */
+        val efCadenceMinN: Int = 16,
+        val efCadenceMinSd: Double = 3.0,
+        val efCadenceMaxSlope: Double = 0.03,
+        /**
+         * Puls bei gleicher Leistung: Blöcke gelten als gleich bei ±3 % Leistung; mindestens 4
+         * verglichene Blöcke aus 2 Einheiten je Fenster; nur aus den ersten 90 Fahrminuten und im
+         * Pulsbereich 55–92 % der eigenen HF-Decke (submaximal, dort reagiert der Puls auf die
+         * Fitness). Mindestband 1,5 %: der typische Messfehler des Belastungspulses liegt bei
+         * rund 1–2 % (Buchheit 2014).
+         */
+        val hrpWattTol: Double = 0.03,
+        val hrpMinBlocks: Int = 4,
+        val hrpMaxStartMin: Int = 90,
+        val hrpHrLow: Double = 0.55,
+        val hrpHrHigh: Double = 0.92,
+        val minBandHrp: Double = 1.5,
     )
 
     data class EffortParams(
@@ -257,6 +375,42 @@ data class ScoringParams(
         val hrMin: Double = 100.0,
         val hrMax: Double = 220.0,
         val hrCeilingPercentile: Double = 0.95,
+        /** Ungeplante Einheit ab dieser IF gilt als möglicher eFTP-Versuch (Rennen, Gruppenfahrt, Test). */
+        val eftpUnplannedIf: Double = 0.85,
+        /** Ab so vielen Tagen ohne Leistungstest schlägt die App an einem grünen Tag einen vor. */
+        val testDueDays: Int = 56,
+    )
+
+    /**
+     * Körpergewicht (siehe [BodyWeight]). Es erzeugt nur Hinweise und Kennzahlen — keine dieser
+     * Schwellen wirkt auf Score oder Ampel.
+     */
+    data class WeightParams(
+        /** Plausibler Bereich in kg; alles andere gilt als Fehlwert. */
+        val minKg: Double = 30.0,
+        val maxKg: Double = 250.0,
+        /** Älter als so viele Tage: keine Aussage über das heutige Gewicht. */
+        val maxAgeDays: Int = 30,
+        /** Trend: Fenster in Tagen, Mindestzahl an Wiegetagen und deren Mindestabstand. */
+        val trendDays: Int = 28,
+        val trendMinValues: Int = 6,
+        val trendMinSpanDays: Int = 14,
+        /** Ein Trend zählt als Befund erst, wenn die Steigung ihren Standardfehler um dieses Vielfache übersteigt. */
+        val trendZ: Double = 1.5,
+        /** Eigene Tagesstreuung: Fenster, Mindestzahl an Werten, Boden und Ersatzwert in kg. */
+        val sdDays: Int = 60,
+        val sdMinValues: Int = 8,
+        val sdFloorKg: Double = 0.3,
+        val sdDefaultKg: Double = 0.5,
+        /** Akuter Abfall: so viele Wiegetage in den sieben Tagen davor nötig … */
+        val acuteMinPrev: Int = 3,
+        /** … und heute mindestens so viele Prozent UND so viele eigene SD darunter. */
+        val acuteDropPct: Double = 1.0,
+        val acuteDropSd: Double = 2.0,
+        /** Verlust je Woche in Prozent, ab dem er als schnell gilt (Garthe 2011: 0,7 % erhält die Leistung, 1,4 % nicht). */
+        val fastLossPctPerWeek: Double = 0.7,
+        /** Länge der Reihe für das Diagramm. */
+        val chartDays: Int = 90,
     )
 
     companion object {

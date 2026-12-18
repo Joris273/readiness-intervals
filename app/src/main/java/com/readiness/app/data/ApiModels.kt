@@ -26,7 +26,18 @@ data class WellnessDto(
     val mood: Double? = null,
     val motivation: Double? = null,
     val injury: Double? = null,
+    /** Körpergewicht in kg. Die Waagen-Synchronisation füllt nicht gewogene Tage mit dem Vortageswert auf. */
+    val weight: Double? = null,
+    /** Körperfett in % — hier nur als Kennzeichen eines ECHTEN Wiegetags genutzt (siehe [weight]). */
+    val bodyFat: Double? = null,
+    /** Tageslast, die intervals.icu in CTL/ATL einrechnet — nicht jede Sportart zählt dort mit. */
+    val ctlLoad: Double? = null,
+    /** Je Sportart die aktuelle eFTP des Tages (hier wird nur „Ride" gelesen). */
+    val sportInfo: List<SportInfoDto>? = null,
 )
+
+@Serializable
+data class SportInfoDto(val type: String? = null, val eftp: Double? = null)
 
 @Serializable
 data class ActivityDto(
@@ -38,6 +49,10 @@ data class ActivityDto(
     @SerialName("icu_training_load") val trainingLoad: Double? = null,
     @SerialName("icu_intensity") val intensity: Double? = null,
     @SerialName("icu_eftp") val eftp: Double? = null,
+    /* Die eFTP EINER Einheit (Leistungsmodell aus ihrer besten Anstrengung). `icu_eftp` liefert
+       die API in der Praxis nicht — am echten Abruf fehlte das Feld in allen 991 Aktivitäten,
+       der eFTP-Marker hatte nie Daten. */
+    @SerialName("icu_pm_ftp") val pmFtp: Double? = null,
     @SerialName("icu_zone_times") val zoneTimes: JsonElement? = null,
     // Schreibvarianten für normalisierte Leistung und Herzfrequenz — die Benennung
     // variiert je nach Datenquelle, ein geratener Name liefert sonst still null.
@@ -50,7 +65,15 @@ data class ActivityDto(
     @SerialName("average_hr") val averageHr: Double? = null,
     @SerialName("icu_decoupling") val icuDecoupling: Double? = null,
     val decoupling: Double? = null,
+    @SerialName("average_cadence") val averageCadence: Double? = null,
+    /** Gekoppelte Kalendereinheit: gesetzt, wenn die Einheit nach einem Plan gefahren wurde. */
+    @SerialName("paired_event_id") val pairedEventId: JsonElement? = null,
+    /** In intervals.icu als Rennen markiert. */
+    val race: Boolean? = null,
 ) {
+    /** Nach Plan gefahren: die Leistung war vorgegeben — kein Maximalversuch. */
+    val planned: Boolean
+        get() = pairedEventId != null && pairedEventId !is kotlinx.serialization.json.JsonNull
     /**
      * NUR echte normalisierte Leistung. Früher fiel der Wert auf die Durchschnittsleistung
      * zurück — die aerobe Effizienz verglich dann NP/HF mit AP/HF, und weil NP ≥ AP ist,
@@ -64,6 +87,8 @@ data class ActivityDto(
         get() = averageHeartrate ?: icuAverageHr ?: averageHr
     val decouplingValue: Double?
         get() = icuDecoupling ?: decoupling
+    val eftpValue: Double?
+        get() = (eftp ?: pmFtp)?.takeIf { it.isFinite() && it > 0 }
 
     companion object {
         /**
@@ -75,10 +100,10 @@ data class ActivityDto(
 
         val FIELDS = listOf(
             "id", "type", "trainer", "start_date_local", "moving_time",
-            "icu_training_load", "icu_intensity", "icu_zone_times", "icu_eftp", "icu_ftp",
+            "icu_training_load", "icu_intensity", "icu_zone_times", "icu_eftp", "icu_pm_ftp",
             "icu_weighted_avg_watts", "icu_normalized_watts", "icu_average_watts", "average_watts",
             "average_heartrate", "icu_average_hr", "average_hr",
-            "icu_power_hr", "power_hr", "icu_decoupling", "decoupling",
+            "icu_decoupling", "decoupling", "average_cadence", "paired_event_id", "race",
         ).joinToString(",")
     }
 }
@@ -99,9 +124,53 @@ data class SportSettingsDto(
     @SerialName("max_hr") val maxHr: Double? = null,
 )
 
+/**
+ * Geplante Einheit aus dem Kalender (`/athlete/{id}/events`, category WORKOUT). Gelesen wird nur,
+ * was die Einordnung braucht: Last, Dauer, IF, Zonenzeiten und die Schritte (Zielleistung in %FTP,
+ * Trittfrequenz). Die App schreibt nie in den Kalender.
+ */
 @Serializable
-data class AthleteDto(val id: String? = null, val name: String? = null)
+data class EventDto(
+    val category: String? = null,
+    val type: String? = null,
+    val name: String? = null,
+    @SerialName("start_date_local") val startDateLocal: String? = null,
+    @SerialName("icu_training_load") val trainingLoad: Double? = null,
+    /** IF in Prozent (63,2 = 0,632). */
+    @SerialName("icu_intensity") val intensity: Double? = null,
+    @SerialName("moving_time") val movingTime: Double? = null,
+    @SerialName("paired_activity_id") val pairedActivityId: JsonElement? = null,
+    @SerialName("workout_doc") val workoutDoc: WorkoutDocDto? = null,
+)
 
-/** Ein Stream-Satz einer Aktivität in der Objektform der API. */
 @Serializable
-data class StreamDto(val data: List<Double?>? = null)
+data class WorkoutDocDto(
+    val zoneTimes: JsonElement? = null,
+    val steps: List<WorkoutStepDto>? = null,
+)
+
+@Serializable
+data class WorkoutStepDto(
+    val duration: Double? = null,
+    val reps: Int? = null,
+    val power: StepTargetDto? = null,
+    val cadence: StepTargetDto? = null,
+    val steps: List<WorkoutStepDto>? = null,
+)
+
+@Serializable
+data class StepTargetDto(
+    val value: Double? = null,
+    val start: Double? = null,
+    val end: Double? = null,
+    val units: String? = null,
+)
+
+/** Athletenprofil `/athlete/{id}`: Zeitzone bestimmt, welcher Kalendertag „heute“ ist. */
+@Serializable
+data class AthleteProfileDto(
+    /** Echte Athleten-Kennung (z. B. „i12345“) — auch dann, wenn mit „0“ abgefragt wurde. */
+    val id: String? = null,
+    val name: String? = null,
+    val timezone: String? = null,
+)

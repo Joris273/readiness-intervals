@@ -5,7 +5,7 @@ aufgebaut ist und worauf man achten muss.
 
 ```
 app\        Android-App (Kotlin, Jetpack Compose, Glance-Widget, WorkManager)
-docs\       Screenshots
+docs\       Screenshots, Architekturüberblick (architecture.md)
 tools\      Dateiliste für die CI, Abruf von Backtest-Daten
 ```
 
@@ -15,9 +15,9 @@ tools\      Dateiliste für die CI, Abruf von Backtest-Daten
 
 | Werkzeug | Version (gebaut und geprüft) |
 |---|---|
-| JDK | 17 (17.0.13) als `JAVA_HOME` — **nicht** JDK 21+, Gradle 8.9 bricht damit ab |
-| Android SDK | Platform 34, Build-Tools 34, Platform-Tools (adb) |
-| Gradle | 8.9 (kein Wrapper im Repo; die CI installiert Gradle selbst), Android Gradle Plugin 8.5.2, Kotlin 2.0.20 |
+| JDK | 17 (17.0.13) als `JAVA_HOME` |
+| Android SDK | Platform `android-37.0`, Build-Tools 36.0.0, Platform-Tools (adb) |
+| Gradle | 9.9.4 über den Wrapper im Repo (`gradlew` / `gradlew.bat`), Android Gradle Plugin 9.5.3 mit eingebautem Kotlin, Compose- und Serialisierungs-Plugin 2.2.10 |
 
 ---
 
@@ -27,10 +27,23 @@ tools\      Dateiliste für die CI, Abruf von Backtest-Daten
 # local.properties anlegen (einmalig pro Rechner, per .gitignore ausgeschlossen)
 #   sdk.dir=C\:\\Users\\<du>\\Android\\sdk
 #   readiness.signing.file=C\:\\<Pfad außerhalb des Repos>\\signing.properties   (optional)
-gradle :app:testDebugUnitTest      # 93 Unit-Tests
-gradle :app:assembleDebug          # -> app\build\outputs\apk\debug\app-debug.apk
-gradle :app:assembleDemo           # Demo mit synthetischen Daten, eigene Kennung
+.\gradlew.bat :app:testDebugUnitTest   # 265 Unit-Tests (1 übersprungen: Backtest ohne Daten)
+.\gradlew.bat :app:assembleDebug       # -> app\build\outputs\apk\debug\app-debug.apk
+.\gradlew.bat :app:assembleDemo        # Demo mit synthetischen Daten, eigene Kennung
+.\gradlew.bat :app:assembleCanary      # Probe-Build: R8 wie im Release, eigene Kennung, Demo-Daten
+.\gradlew.bat :app:assembleRelease     # R8-verkleinert (rund 2 MB); braucht signing.properties
 ```
+
+**AGP 9 und R8:** `gradle.properties` setzt `android.r8.strictFullModeForKeepRules=false`. Mit der
+strengen Auslegung entfernt R8 den Standardkonstruktor der WorkManager-Datenbank
+(`WorkDatabase_Impl`), und der Release-Build stürzt beim Start ab.
+
+**R8 und der Probe-Build:** Das Release wird mit R8 verkleinert. Fehler daraus zeigen sich erst
+zur Laufzeit, und der heikelste Fall sind die verschlüsselten Einstellungen (Tink, Regel in
+`app\proguard-rules.pro`): scheitert ihr Öffnen, ist der API-Key nicht mehr lesbar. Deshalb vor
+jedem Release `app-canary.apk` installieren (`com.readiness.app.canary`, neben der echten App),
+zweimal starten und mit `adb logcat -s Readiness` prüfen, dass keine Warnung zu den Einstellungen
+erscheint. Erst dann das Release über die echte App installieren.
 
 **Signatur:** Der Schlüssel liegt nicht im Repository. `local.properties` verweist mit
 `readiness.signing.file=<Pfad>\signing.properties` auf eine Datei außerhalb des Repos. Diese enthält
@@ -43,7 +56,7 @@ Kraftdaten-Cache verloren.
 
 > Die Releases sind mit diesem Zertifikat signiert (SHA-256):
 > `9a86b60977921d41dd1a2ecb605e17a20aea5647a78afb6fa1d23cade642cf33`
-> Prüfen lässt es sich mit `apksigner verify --print-certs readiness-4.0.apk`.
+> Prüfen lässt es sich mit `apksigner verify --print-certs readiness-4.4.apk`.
 
 **CI (GitHub Actions):** Prüft zuerst die Dateiliste (`tools/expected-files.txt`), kompiliert, führt
 die Tests aus und baut die APK. Mit den Repository-Secrets `READINESS_KEYSTORE_B64`,
@@ -58,10 +71,13 @@ Hochladen liegengebliebene Dateien einer Vorversion sofort auf.
 einen höheren `versionCode`.
 
 ### Bekannte Fallen beim Bauen (Windows)
-- **Gradle sperrt `app\build`** („Unable to delete directory“). Abhilfe: `app\build` löschen und
-  noch einmal bauen. `org.gradle.vfs.watch=false` steht schon in `gradle.properties`.
+- **Gradle sperrt `app\build`** („Unable to delete directory“ oder `AccessDeniedException`).
+  Abhilfe: `.\gradlew.bat --stop`, dann `app\build` löschen und noch einmal bauen. Trifft es nur
+  `app\build\test-results`, genügt es, diesen Ordner zu löschen.
+  `org.gradle.vfs.watch=false` steht schon in `gradle.properties`.
 - **Ein fehlgeschlagener Build hinterlässt die alte APK.** Vor jedem `adb install` den Zeitstempel der
-  APK prüfen.
+  APK prüfen — oder die Version: `aapt2 dump badging app-debug.apk | findstr versionName`. Build
+  und Installation nie in einer Zeile verketten, ohne das Build-Ergebnis abzufragen.
 
 ---
 
@@ -88,27 +104,36 @@ vollständig durch Unit-Tests abgedeckt (`app\src\test\…`).
 
 | Test | Prüft |
 |---|---|
-| `MonteCarloTest` | Fehlalarm- und Erkennungsquote auf 500 verrauschten Reihen: unauffällige Tage < 10 % nicht GRÜN, < 2 % ROT; nach hartem Tag < 5 % ROT; echte Suppression ≥ 80 % erkannt |
-| `ProgressionTest` | Formaufbau: Scheinfortschritt aus Rauschen < 10 %, echte Verbesserung ≥ 80 % erkannt; Versuchserkennung, Rollen-Versatz |
-| `CrossCheckTest` | HRV-Trend, akuter Einbruch, Sättigung, Form relativ zur CTL, Störfaktoren |
+| `MonteCarloTest` | Fehlalarm- und Erkennungsquote auf 500 verrauschten Reihen: unauffällige Tage < 8,5 % nicht GRÜN (gemessen 5,8 %), < 1 % ROT; nach hartem Tag < 37 % nicht GRÜN (gemessen 32,2 %), < 5 % ROT; echte Suppression ≥ 85 % erkannt (gemessen 88,4 %); kleiner Effekt (−1 SD × 7 T.) Trend-Erkennung ≥ 53 % als Wächter (gemessen 58,6 %), Fehlalarm < 3,5 %. Dazu dieselben Fragen mit autokorrelierten Tagen (ρ = 0,4): gemessen 12,4 % nicht GRÜN, als Wächter unter 16 %, Suppression ≥ 82 % (gemessen 85,6 %) |
+| `ProgressionTest` | Formaufbau: Scheinfortschritt aus Rauschen < 10 %, echte Verbesserung ≥ 80 % erkannt; Versuchserkennung, Rollen-Versatz, Intensitäts- und Fensterbereinigung, Familienbilanz |
+| `CrossCheckTest` | HRV-Trend (auch im Teilscore), akuter Einbruch, hohe HRV unter Last, Form relativ zur CTL, Störfaktoren |
 | `LoadHistoryTest` | Zonenparser, harte Reize, Serien, Monotonie, ACWR |
-| `MissingDataTest` | fehlende, veraltete und ungültige Werte, Mindestdatenlage, Schlaf, Ruhepuls |
-| `SubjectiveTest`, `ScoreFunctionsTest`, `StreamsTest`, `ScoreHistoryTest`, `AtomicWriteTest`, `SnapshotTextTest` | Teilfunktionen |
+| `MissingDataTest` | fehlende, veraltete und ungültige Werte, Mindestdatenlage, Schlaf, Ruhepuls, Tageseintrag ohne HRV |
+| `TorqueCacheTest` | Kraft-Cache: ein Stream-Abruf je Einheit, Drehmomentarbeit in jedem Auswertungspfad, gescheiterte Abrufe, FTP-Änderung |
+| `WeightTest` | Körpergewicht: echte Wiegetage, Trend, akuter Abfall und schneller Verlust (Fehlhinweise bei reinem Rauschen < 5 % bzw. < 2 %), keine Wirkung auf Score und Ampel |
+| `SubjectiveTest`, `ScoreFunctionsTest`, `StreamsTest`, `ScoreHistoryTest`, `AtomicWriteTest`, `SnapshotTextTest`, `WidgetTextTest` | Teilfunktionen |
 | `BacktestTest` | echte Daten Tag für Tag (übersprungen ohne Daten) |
 
-**Schwellen ändern:** Alle Schwellen und Gewichte stehen in `domain\ScoringParams.kt`. Danach immer
+**Schwellen ändern:** Die Schwellen und Gewichte der Regeln stehen in `domain\ScoringParams.kt`.
+Nicht dort stehen die Kurvenformen der Teilscores (`ScoreEngine.scoreForm`, `scoreHrv`,
+`scoreSleepDeficit` …) und einzelne Fenster, etwa die Tage 0 bis 10 in `LoadHistory.kt` oder die
+28-Tage-Blöcke der HRV-Chronik in `Progression.kt`. Sie sind dort als Literale zu ändern. Danach immer
 `MonteCarloTest` und `ProgressionTest` laufen lassen. Die dortigen Grenzen sind die Abnahmekriterien.
 
-**Backtest auf eigenen Daten:**
+**Backtest auf eigenen Daten:** Die Quelle ist eine JSON-Datei mit `wellness` und `activities` im
+intervals.icu-Format. Sie wird über die Umgebungsvariable `READINESS_RAW` mit ihrem Pfad angegeben.
+Ohne die Variable wird der Test übersprungen. Jeder Tag wird nur mit Daten bis zum Vortag bewertet;
+Einheiten des Tages zählen nicht.
 
 ```powershell
-.\tools\fetch-backtest-data.ps1 -ApiKey <intervals.icu API-Key> -Out backtest.json
-$env:READINESS_RAW = (Resolve-Path backtest.json)
+.\tools\fetch-backtest-data.ps1 -ApiKey <intervals.icu API-Key> -Out <Pfad außerhalb des Repos>\backtest.json
+$env:READINESS_RAW = "<Pfad außerhalb des Repos>\backtest.json"
 gradle :app:testDebugUnitTest --tests '*BacktestTest*' -i
 ```
 
-`backtest*.json` ist per `.gitignore` ausgeschlossen, denn die Datei enthält persönliche
-Gesundheitsdaten.
+Die Datei gehört außerhalb des Repositorys und wird nicht eingecheckt. `backtest*.json` und
+`raw*.json` sind per `.gitignore` ausgeschlossen, denn die Daten enthalten persönliche
+Gesundheitsdaten. Der Backtest ist eine Kalibrierhilfe, keine Prüfung.
 
 ---
 
@@ -121,8 +146,9 @@ Gesundheitsdaten.
 | `domain\ScoreEngine.kt` | Teilscores, Gesamtwert, limitierende Faktoren, Ampel |
 | `domain\LoadHistory.kt` | harte Reize, Serien, Qualitätstage, Monotonie, Belastungsabzug |
 | `domain\Progression.kt`, `EffortQuality.kt` | Formaufbau: Dosis gegen Antwort, Maximalversuche |
+| `domain\BodyWeight.kt` | Körpergewicht: relative Leistung, Trend, Hinweise — kein Teil des Scores |
 | `domain\Streams.kt` | Roh-Streams: 1-Hz-Raster, Artefakte, Kraftfenster |
-| `domain\ScoringParams.kt` | alle Schwellen und Gewichte |
+| `domain\ScoringParams.kt` | Schwellen und Gewichte der Regeln (Kurvenformen und einzelne Fenster stehen in den Auswertungsdateien) |
 | `domain\Reasons.kt` | Entscheidungen als Codes |
 | `data\SnapshotMapper.kt` | **alle** Texte der App |
 | `data\…Store.kt`, `AtomicWrite.kt` | Caches, atomar geschrieben |
@@ -137,3 +163,11 @@ Gesundheitsdaten.
 - Maximum-Marker (Kraft, eFTP) brauchen einen Maximalversuch. Ein Anstieg zählt immer, ein
   Rückgang nur mit Versuch (`EffortQuality`).
 - Entschieden wird über Trends und bestätigte Befunde, nicht über einzelne verrauschte Tageswerte.
+- Jeder Auswertungspfad muss denselben Tag gleich bewerten. Was die Bewertung braucht (etwa die
+  Drehmomentarbeit), gehört in den Cache und nicht in einen Abruf, der nur in manchen Läufen
+  stattfindet (`TorqueCacheTest`).
+- Kommt ein Feld in `WellnessDto`, `ActivityDto` oder `SportSettingsDto` hinzu, `RawBundle.SCHEMA`
+  erhöhen: der Rohdaten-Cache enthält nur, was die Modelle beim Abruf kannten, und gälte sonst
+  nach dem Update noch stundenlang als aktuell.
+- Der Morgenlauf plant sich selbst neu (`Scheduler.scheduleDaily` am Ende jedes Laufs) und wird
+  sonst nur aus der `MainActivity` geplant, nie aus `Application.onCreate`.

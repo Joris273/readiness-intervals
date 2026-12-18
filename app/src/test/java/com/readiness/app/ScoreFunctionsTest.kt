@@ -18,7 +18,9 @@ class ScoreFunctionsTest {
         assertEquals(68, ScoreEngine.scoreForm(-20.0))
         assertEquals(50, ScoreEngine.scoreForm(-30.0))
         assertEquals(15, ScoreEngine.scoreForm(-60.0))
-        assertEquals(65, ScoreEngine.scoreForm(80.0))
+        // sehr hohe Form kostet keine Punkte mehr: frisch ist frisch, der Fitnessverlust steht im Hinweis
+        assertEquals(100, ScoreEngine.scoreForm(40.0))
+        assertEquals(100, ScoreEngine.scoreForm(80.0))
         assertNull(ScoreEngine.scoreForm(null))
         assertNull(ScoreEngine.scoreForm(Double.NaN))
     }
@@ -47,6 +49,18 @@ class ScoreFunctionsTest {
         assertNull(ScoreEngine.scoreHrv(Double.NaN))
     }
 
+    /** 7-Tage-Mittel: 100 bis −0,25 SD, 60 an der Handlungsschwelle (−0,75 SD), Boden 15. */
+    @Test fun hrvTrend() {
+        assertEquals(100, ScoreEngine.scoreHrvTrend(0.4))
+        assertEquals(100, ScoreEngine.scoreHrvTrend(-0.25))
+        assertEquals(80, ScoreEngine.scoreHrvTrend(-0.5))
+        assertEquals(60, ScoreEngine.scoreHrvTrend(-0.75))
+        assertEquals(20, ScoreEngine.scoreHrvTrend(-1.25))
+        assertEquals(15, ScoreEngine.scoreHrvTrend(-3.0))
+        assertNull(ScoreEngine.scoreHrvTrend(null))
+        assertNull(ScoreEngine.scoreHrvTrend(Double.NaN))
+    }
+
     /** Stetigkeit an der Bandkante: kein Sprung zwischen −0,5 und knapp darunter. */
     @Test fun hrvStetig() {
         val a = ScoreEngine.scoreHrv(-0.5)!!; val b = ScoreEngine.scoreHrv(-0.51)!!
@@ -71,9 +85,30 @@ class ScoreFunctionsTest {
         assertNull(ScoreEngine.scoreRestingHr(Double.NaN))
     }
 
+    /** Defizitkurve: −1 h ≈ 80, −2 h ≈ 50, −3 h ≈ 25, Boden 10; mehr Schlaf als Bedarf bringt nichts extra. */
+    @Test fun schlafDefizitKurve() {
+        assertEquals(100, ScoreEngine.scoreSleepDeficit(-1.0))
+        assertEquals(100, ScoreEngine.scoreSleepDeficit(0.0))
+        assertEquals(90, ScoreEngine.scoreSleepDeficit(0.5))
+        assertEquals(80, ScoreEngine.scoreSleepDeficit(1.0))
+        assertEquals(50, ScoreEngine.scoreSleepDeficit(2.0))
+        assertEquals(25, ScoreEngine.scoreSleepDeficit(3.0))
+        assertEquals(10, ScoreEngine.scoreSleepDeficit(4.0))
+        assertEquals(10, ScoreEngine.scoreSleepDeficit(8.0))
+        var prev = ScoreEngine.scoreSleepDeficit(0.0)
+        var d = 0.05
+        while (d <= 5.0) {
+            val s = ScoreEngine.scoreSleepDeficit(d)
+            assertTrue("fällt monoton und ohne Sprung bei $d", s <= prev && prev - s <= 2)
+            prev = s; d += 0.05
+        }
+    }
+
     @Test fun schlaf() {
-        // Schlafscore roh (keine Historie) und Dauer gegen Bedarf je zur Hälfte
-        assertEquals(84, ScoreEngine.scoreSleep(71.0, null, 5.9, 6.1, 6.1))
+        // Schlafscore roh (keine Historie) zu 30 %, Dauer gegen Bedarf zu 70 %: 0,7 · 96 + 0,3 · 71
+        assertEquals(89, ScoreEngine.scoreSleep(71.0, null, 5.9, 6.1, 6.1))
+        // 5,5 h bei 7,5 h Bedarf: früher 73 Punkte (lineare Quote), jetzt 50
+        assertEquals(50, ScoreEngine.scoreSleep(null, null, 5.5, 7.5, 7.5))
         assertEquals(100, ScoreEngine.scoreSleep(null, null, 6.4, 6.1, 6.1))
         assertNull(ScoreEngine.scoreSleep(null, null, null, 6.1, 6.1))
         // 71 ist für diese Person normal (z = 0) — kein Abzug

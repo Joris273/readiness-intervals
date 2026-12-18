@@ -27,4 +27,15 @@ class ScoreHistoryTest {
         assertEquals(0, ctx.percentile)                               // unter allen 20 jüngeren Werten
         assertNull(ScoreHistory.classify(old, 70, d(0), window = 60)) // alte Werte allein reichen nicht
     }
+
+    /* Der Score sättigt bei 100: liegen die meisten Tage dort, ist ein weiterer Tag mit 100
+       trotzdem kein unterdurchschnittlicher. */
+    @Test fun bestwertBeiVielenGleichstaenden() {
+        val hist = (20 downTo 7).associate { d(it) to 100 } + (6 downTo 1).associate { d(it) to 85 }
+        val top = ScoreHistory.classify(hist, 100, d(0))!!
+        assertEquals(65, top.percentile)                              // 6 darunter + 14 gleich / 2 von 20
+        assertEquals("überdurchschnittlich für dich", top.label)
+        val low = ScoreHistory.classify(hist, 85, d(0))!!
+        assertEquals(15, low.percentile)
+    }
 }

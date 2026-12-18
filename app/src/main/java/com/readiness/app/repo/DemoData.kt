@@ -1,7 +1,11 @@
 package com.readiness.app.repo
 
 import com.readiness.app.data.ActivityDto
+import com.readiness.app.data.EventDto
 import com.readiness.app.data.MmpModelDto
+import com.readiness.app.data.StepTargetDto
+import com.readiness.app.data.WorkoutDocDto
+import com.readiness.app.data.WorkoutStepDto
 import com.readiness.app.data.RawBundle
 import com.readiness.app.data.SportSettingsDto
 import com.readiness.app.data.WellnessDto
@@ -69,12 +73,59 @@ object DemoData {
         ctl += (0 - ctl) * kc; atl += (0 - atl) * ka
         wellness += wellnessFor(today, ctl, atl, rnd, isToday = true)
 
-        val activities = plan.filter { it.load > 0 }.map { activityFor(it, today, rnd) }
+        /* Gewicht und Trittfrequenz aus einem EIGENEN Zufallsgenerator: die Zahlenfolge der
+           übrigen Demo-Werte (und damit das gezeigte Szenario) bleibt dadurch unverändert. */
+        val extra = Random(20261012)
+        // Gewicht: sinkt langsam (rund 0,1 kg je Woche); nicht gewogene Tage tragen wie bei
+        // der Waagen-Synchronisation den Vortageswert und kein Körperfett
+        var carried: Double? = null
+        val withWeight = wellness.map { w ->
+            val back = ChronoUnit.DAYS.between(LocalDate.parse(w.id), today)
+            val weighed = back == 0L || extra.nextDouble() < 0.75
+            if (weighed) {
+                val kg = ((69.2 + back * 0.1 / 7 + 0.35 * extra.nextGaussian()) * 10).roundToInt() / 10.0
+                carried = kg
+                w.copy(weight = kg, bodyFat = 12.5 + 0.4 * extra.nextGaussian())
+            } else w.copy(weight = carried)
+        }
+        wellness.clear(); wellness += withWeight
+
+        val activities = plan.filter { it.load > 0 }.map { p ->
+            // Kraftausdauer an der Schwelle mit niedriger Frequenz, VO2max mit hoher
+            val rpm = when (p.kind) { Kind.THRESHOLD -> 72.0; Kind.VO2 -> 93.0; Kind.LONG -> 84.0; else -> 87.0 }
+            activityFor(p, today, rnd).copy(averageCadence = (rpm + 3 * extra.nextGaussian()).roundToInt().toDouble())
+        }
         val settings = listOf(SportSettingsDto(types = listOf("Ride", "VirtualRide"), ftp = 285.0, indoorFtp = 275.0,
             eFTPSupported = true, mmpModel = MmpModelDto(ftp = 289.0), lthr = 168.0, maxHr = 188.0))
 
         return RawBundle(day = today.toString(), savedAt = System.currentTimeMillis(), fetchDays = fetchDays,
-            wellness = wellness, activities = activities, sportSettings = settings, athleteName = "Demo")
+            wellness = wellness, activities = activities, sportSettings = settings, athleteName = "Demo",
+            events = demoPlan(today))
+    }
+
+    /**
+     * Synthetischer Kalender: heute Kraftausdauer (3×9 min bei 95 % FTP und 65 rpm) — nach dem
+     * VO2max-Reiz von gestern der passende ergänzende Schwerpunkt —, morgen eine Stunde Grundlage.
+     */
+    private fun demoPlan(today: LocalDate): List<EventDto> {
+        fun zones(vararg secs: Pair<Int, Int>) = JsonArray(secs.map { (z, s) ->
+            JsonObject(mapOf("id" to JsonPrimitive("Z$z"), "zone" to JsonPrimitive(z), "secs" to JsonPrimitive(s)))
+        })
+        fun pct(v: Double) = StepTargetDto(value = v, units = "%ftp")
+        fun rpm(v: Double) = StepTargetDto(value = v, units = "rpm")
+        val strength = EventDto(category = "WORKOUT", type = "Ride", name = "Kraftausdauer 3×9 min",
+            startDateLocal = "${today}T00:00:00", trainingLoad = 67.0, intensity = 81.0, movingTime = 3600.0,
+            workoutDoc = WorkoutDocDto(zoneTimes = zones(1 to 645, 2 to 1320, 4 to 1635), steps = listOf(
+                WorkoutStepDto(duration = 600.0, power = pct(60.0), cadence = rpm(90.0)),
+                WorkoutStepDto(duration = 1980.0, reps = 3, steps = listOf(
+                    WorkoutStepDto(duration = 540.0, power = pct(95.0), cadence = rpm(65.0)),
+                    WorkoutStepDto(duration = 120.0, power = pct(60.0), cadence = rpm(85.0)))),
+                WorkoutStepDto(duration = 1020.0, power = pct(65.0), cadence = rpm(90.0)))))
+        val easy = EventDto(category = "WORKOUT", type = "Ride", name = "Grundlage 60 min",
+            startDateLocal = "${today.plusDays(1)}T00:00:00", trainingLoad = 40.0, intensity = 63.0, movingTime = 3600.0,
+            workoutDoc = WorkoutDocDto(zoneTimes = zones(1 to 500, 2 to 3100), steps = listOf(
+                WorkoutStepDto(duration = 3600.0, power = pct(65.0), cadence = rpm(90.0)))))
+        return listOf(strength, easy)
     }
 
     private fun wellnessFor(d: LocalDate, ctl: Double, atl: Double, rnd: Random, isToday: Boolean): WellnessDto {

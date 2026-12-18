@@ -25,7 +25,26 @@ data class RawBundle(
     val activities: List<ActivityDto> = emptyList(),
     val sportSettings: List<SportSettingsDto> = emptyList(),
     val athleteName: String? = null,
-)
+    /** Kennung aus dem Athletenprofil: daran erkennt die App, ob die Caches zum selben Konto gehören. */
+    val athleteId: String? = null,
+    /** Zeitzone des Athletenprofils (IANA-Name). Bestimmt, welcher Kalendertag „heute“ ist. Stand 4. */
+    val timezone: String? = null,
+    /** Geplante Einheiten aus dem Kalender für heute und morgen. Stand 5. */
+    val events: List<EventDto> = emptyList(),
+    /**
+     * Stand der gespeicherten Felder. Der Cache enthält nur, was die Transportmodelle zum
+     * Zeitpunkt des Abrufs kannten: kommt mit einem Update ein Feld hinzu (Gewicht,
+     * Trittfrequenz), fehlt es in einem älteren Cache — die neue Auswertung liefe sonst bis zu
+     * vier Stunden mit leeren Werten. Ein Cache mit anderem Stand gilt deshalb als veraltet.
+     * Fehlt die Angabe (Dateien vor 4.2), ist es Stand 1.
+     */
+    val schema: Int = 1,
+) {
+    companion object {
+        /** Bei jedem neuen Feld in WellnessDto, ActivityDto oder SportSettingsDto erhöhen. */
+        const val SCHEMA = 5
+    }
+}
 
 class RawStore(context: Context) {
     private val file = File(context.filesDir, "raw.json")
@@ -37,6 +56,9 @@ class RawStore(context: Context) {
     fun save(b: RawBundle) {
         AppLog.attempt("Rohdaten-Cache speichern") { AtomicWrite.write(file, AppJson.encodeToString(RawBundle.serializer(), b)) }
     }
+
+    /** Kontowechsel: Rohdaten des alten Kontos verwerfen. */
+    fun clear() { runCatching { file.delete() } }
 
     /** Größe des Zwischenspeichers in KB — für die Anzeige in den Einstellungen. */
     fun sizeKb(): Long = if (file.exists()) file.length() / 1024 else 0

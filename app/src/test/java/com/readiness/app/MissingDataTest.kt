@@ -100,6 +100,58 @@ class MissingDataTest {
         assertEquals(23400.0 / 3600 + 0.5, m.sleepHours!!, 1e-9)
     }
 
+    /* Schlafscore von heute, Dauer zuletzt vor drei Tagen (und damals sehr kurz): die alte
+       Dauer darf nicht als letzte Nacht mitlaufen, nur weil der Score aktuell ist. */
+    @Test fun veralteteSchlafdauerZaehltNichtAlsHeutige() {
+        val wl = wellnessSeries().mapIndexed { i, w ->
+            when { i >= 117 -> w.copy(sleepSeconds = null); i == 116 -> w.copy(sleepSeconds = 3.0 * 3600); else -> w }
+        }
+        val r = evaluate(wl = wl)
+        assertEquals(3, r.metrics.sleepAgeDays)
+        assertEquals(0, r.metrics.sleepScoreAgeDays)
+        assertEquals(100, r.components.first { it.id == ComponentId.SLEEP }.sub)
+    }
+
+    // ---- Tageseintrag ohne HRV ----
+
+    /* Der Störfaktor hing früher am HRV-Messtag: ohne HRV-Wert blieb „Krankheit" wirkungslos. */
+    @Test fun krankheitWirktOhneHrvMessung() {
+        val r = evaluate(cfg = AnalysisConfig(confounders = mapOf(d(0) to listOf("illness"))),
+            wl = wellnessSeries().map { it.copy(hrv = null) })
+        assertEquals(d(0), r.metrics.entryDate)
+        assertEquals(Verdict.RED, r.recommendation.verdict)
+    }
+
+    /* HRV noch von gestern, Krankheit für heute eingetragen: sie gilt trotzdem. */
+    @Test fun krankheitHeuteBeiHrvVonGestern() {
+        val r = evaluate(cfg = AnalysisConfig(confounders = mapOf(d(0) to listOf("illness"))),
+            wl = wellnessSeries().today { it.copy(hrv = null) })
+        assertEquals(d(1), r.metrics.entryDate)
+        assertEquals(Verdict.RED, r.recommendation.verdict)
+    }
+
+    /* Ist die HRV veraltet, gehört der Eintrag zu heute — nicht zu einem Messtag von vor Tagen. */
+    @Test fun eintragGehoertZuHeuteWennHrvVeraltetIst() {
+        val m = evaluate(wl = wellnessSeries().lastDays(3) { it.copy(hrv = null) }).metrics
+        assertEquals(d(3), m.hrvDate)
+        assertEquals(d(0), m.entryDate)
+    }
+
+    /* HRV noch von gestern: der Störfaktor gehört zum Messtag, das Nickerchen aber zu HEUTE.
+       Früher hing beides am Messtag — ein Nap von heute zählte dann zur Nacht von gestern. */
+    @Test fun napGehoertZuHeuteAuchWennHrvVonGesternIst() {
+        val wl = wellnessSeries().today { it.copy(hrv = null) }
+        val m = evaluate(cfg = AnalysisConfig(napMinutesByDay = mapOf(d(0) to 30)), wl = wl).metrics
+        assertEquals(d(1), m.entryDate)
+        assertEquals(d(0), m.napDate)
+        assertEquals(30, m.napMinutes)
+        assertEquals(23400.0 / 3600 + 0.5, m.sleepHours!!, 1e-9)
+        /* Ein unter gestern abgelegter Nap zählt heute nicht. */
+        val alt = evaluate(cfg = AnalysisConfig(napMinutesByDay = mapOf(d(1) to 30)), wl = wl).metrics
+        assertEquals(0, alt.napMinutes)
+        assertEquals(23400.0 / 3600, alt.sleepHours!!, 1e-9)
+    }
+
     // ---- Ruhepuls relativ ----
 
     /* +3 bpm: bei enger eigener Streuung ein Signal, bei weiter Streuung Rauschen. */

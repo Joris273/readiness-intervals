@@ -2,7 +2,7 @@ package com.readiness.app.ui
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -20,9 +20,13 @@ import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.readiness.app.data.Snapshot
+import com.readiness.app.data.dayShort
+import java.util.Locale
 import kotlin.math.roundToInt
 
 /**
@@ -35,6 +39,12 @@ import kotlin.math.roundToInt
  * Auf einem Telefon verdeckt eine Blase genau die Stelle, die man betrachtet, und der
  * Finger liegt ohnehin darauf.
  */
+
+/** Achsenbeschriftung: auf dichten Displays war 9,5 sp kaum lesbar (ca. 1,4 mm Schrifthöhe). */
+private val AXIS_SP = 11.sp
+
+/** Höhe der Zeichenfläche. Die Y-Achse hat keine eigene Breite mehr, sie richtet sich nach ihrem Text. */
+private val PLOT_H = 140.dp
 
 private data class Scale(val min: Double, val max: Double) {
     val span get() = (max - min).takeIf { it > 1e-9 } ?: 1.0
@@ -50,7 +60,9 @@ private fun scaleOf(values: List<Double?>, pad: Double = 0.1, forceZero: Boolean
     return Scale(lo - p, hi + p)
 }
 
-private fun DrawScope.polyline(values: List<Double?>, s: Scale, color: Color, width: Float) {
+/* Strichstärken und Punktgrößen in dp: in Pixeln angegeben wären sie auf einem dichten Display
+   nur halb so kräftig wie auf einem groben. */
+private fun DrawScope.polyline(values: List<Double?>, s: Scale, color: Color, width: Dp) {
     if (values.count { it != null } < 2) return
     val stepX = size.width / (values.size - 1).coerceAtLeast(1)
     val path = Path(); var started = false
@@ -59,27 +71,30 @@ private fun DrawScope.polyline(values: List<Double?>, s: Scale, color: Color, wi
         val x = i * stepX; val y = s.y(v, size.height)
         if (!started) { path.moveTo(x, y); started = true } else path.lineTo(x, y)
     }
-    drawPath(path, color, style = Stroke(width = width, cap = StrokeCap.Round))
+    drawPath(path, color, style = Stroke(width = width.toPx(), cap = StrokeCap.Round))
 }
 
 private fun DrawScope.marker(index: Int, count: Int, color: Color) {
     val stepX = size.width / (count - 1).coerceAtLeast(1)
     val x = index * stepX
-    drawLine(color.copy(alpha = .55f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 2f)
+    drawLine(color.copy(alpha = .55f), Offset(x, 0f), Offset(x, size.height), strokeWidth = 0.75.dp.toPx())
 }
 
 private fun DrawScope.dot(index: Int, count: Int, v: Double?, s: Scale, color: Color) {
     if (v == null) return
     val stepX = size.width / (count - 1).coerceAtLeast(1)
-    drawCircle(color, radius = 5f, center = Offset(index * stepX, s.y(v, size.height)))
+    drawCircle(color, radius = 2.dp.toPx(), center = Offset(index * stepX, s.y(v, size.height)))
 }
 
+/* Dezimalkomma immer deutsch, unabhängig von der Systemsprache des Geräts. */
 private fun fmt(v: Double?, d: Int = 0) =
-    if (v == null) "–" else String.format("%.${d}f", v).replace('.', ',')
+    if (v == null) "–" else String.format(Locale.GERMANY, "%.${d}f", v)
 
-private fun dayLabel(date: String) = date.substring(5).replace('-', '.')
+/* „TT.MM.“ — im deutschen Sprachraum üblich; vorher Monat.Tag („09.29“). */
+private fun dayLabel(date: String) = dayShort(date)
 
 /** Gemeinsames Gerüst: Titel, Legende, Ableseleiste, Y-Achse, Zeichenfläche, X-Achse. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun ChartFrame(
     title: String,
@@ -87,12 +102,20 @@ private fun ChartFrame(
     readout: String,
     yLabels: List<String>,
     xLabels: List<String>,
+    /* Schlüssel der Gesten: ändert er sich (z. B. neue Punktzahl), werden die Eingabeblöcke
+       neu gebunden. Ohne ihn hielten sie die Auswahl der alten Punkte fest. */
+    key: Int,
     onPick: (Float, Float) -> Unit,
     draw: DrawScope.() -> Unit,
 ) {
+    /* Immer der aktuelle Auswahlcode: die Gesten-Blöcke unten sind auf den Schlüssel geschlüsselt
+       und würden sonst eine veraltete Funktion (mit alten Punkten) festhalten. */
+    val pick by rememberUpdatedState(onPick)
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(16.dp)).background(T.Panel).padding(14.dp)) {
         Text(title, color = T.Text, fontSize = 13.5.sp, fontWeight = FontWeight.SemiBold)
-        Row(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        // Die Legende darf bei großer Schrift umbrechen, statt abgeschnitten zu werden
+        FlowRow(Modifier.padding(top = 4.dp), horizontalArrangement = Arrangement.spacedBy(12.dp),
+            verticalArrangement = Arrangement.spacedBy(2.dp)) {
             legend.forEach { (label, c) ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.size(8.dp).clip(RoundedCornerShape(4.dp)).background(c))
@@ -100,25 +123,31 @@ private fun ChartFrame(
                 }
             }
         }
-        Text(readout, color = T.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium,
+        Text(readout, color = T.Text, fontSize = 12.sp, fontWeight = FontWeight.Medium, maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
             modifier = Modifier.padding(top = 8.dp, bottom = 4.dp))
 
-        Row(Modifier.fillMaxWidth().height(140.dp)) {
-            // Y-Achse: drei Marken, oben nach unten
-            Column(Modifier.width(38.dp).fillMaxHeight(), verticalArrangement = Arrangement.SpaceBetween,
+        Row(Modifier.fillMaxWidth()) {
+            // Y-Achse: drei Marken, oben nach unten. Ihre Breite richtet sich nach dem Text
+            // (keine feste Spalte), einzeilig, ohne Umbruch innerhalb einer Zahl.
+            Column(Modifier.height(PLOT_H), verticalArrangement = Arrangement.SpaceBetween,
                 horizontalAlignment = Alignment.End) {
-                yLabels.forEach { Text(it, color = T.Faint, fontSize = 9.5.sp) }
+                yLabels.forEach { Text(it, color = T.Faint, fontSize = AXIS_SP, maxLines = 1, softWrap = false) }
             }
-            Canvas(Modifier.weight(1f).fillMaxHeight().padding(start = 6.dp)
-                .pointerInput(Unit) { detectTapGestures { onPick(it.x, size.width.toFloat()) } }
-                .pointerInput(Unit) {
-                    detectDragGestures { change, _ -> onPick(change.position.x, size.width.toFloat()) }
+            Column(Modifier.weight(1f).padding(start = 6.dp)) {
+                /* Nur HORIZONTALES Ziehen gehört dem Diagramm. Ein vertikales Wischen darüber
+                   bleibt beim Scrollen der Seite (und beim Ziehen zum Aktualisieren). */
+                Canvas(Modifier.fillMaxWidth().height(PLOT_H)
+                    .pointerInput(key) { detectTapGestures { pick(it.x, size.width.toFloat()) } }
+                    .pointerInput(key) {
+                        detectHorizontalDragGestures { change, _ -> pick(change.position.x, size.width.toFloat()) }
+                    }
+                ) { draw() }
+                // X-Achse liegt unter der Zeichenfläche und fluchtet damit automatisch
+                Row(Modifier.fillMaxWidth().padding(top = 4.dp), horizontalArrangement = Arrangement.SpaceBetween) {
+                    xLabels.forEach { Text(it, color = T.Faint, fontSize = AXIS_SP, maxLines = 1, softWrap = false) }
                 }
-            ) { draw() }
-        }
-        Row(Modifier.fillMaxWidth().padding(start = 44.dp, top = 4.dp),
-            horizontalArrangement = Arrangement.SpaceBetween) {
-            xLabels.forEach { Text(it, color = T.Faint, fontSize = 9.5.sp) }
+            }
         }
     }
 }
@@ -142,14 +171,15 @@ fun TsbHrvChart(points: List<Snapshot.ChartPoint>) {
         yLabels = listOf(fmt(sT.max, 0), fmt((sT.min + sT.max) / 2, 0), fmt(sT.min, 0)),
         xLabels = listOf(dayLabel(points.first().date),
             dayLabel(points[points.size / 2].date), dayLabel(points.last().date)),
+        key = points.size,
         onPick = { x, w -> sel = ((x / w) * (points.size - 1)).roundToInt().coerceIn(0, points.lastIndex) },
     ) {
         // Nulllinie der TSB-Skala als Orientierung
         if (sT.min <= 0 && sT.max >= 0)
-            drawLine(T.Line, Offset(0f, sT.y(0.0, size.height)), Offset(size.width, sT.y(0.0, size.height)), 1.5f)
+            drawLine(T.Line, Offset(0f, sT.y(0.0, size.height)), Offset(size.width, sT.y(0.0, size.height)), 0.5.dp.toPx())
         marker(sel, points.size, T.Muted)
-        polyline(hrv, sH, cH, 2.5f)
-        polyline(tsb, sT, cT, 3f)
+        polyline(hrv, sH, cH, 1.dp)
+        polyline(tsb, sT, cT, 1.25.dp)
         dot(sel, points.size, points[sel].hrv, sH, cH)
         dot(sel, points.size, points[sel].tsb, sT, cT)
     }
@@ -177,10 +207,11 @@ fun LoadChart(points: List<Snapshot.ChartPoint>) {
         yLabels = listOf(fmt(hi, 0), fmt(hi / 2, 0), "0"),
         xLabels = listOf(dayLabel(points.first().date),
             dayLabel(points[points.size / 2].date), dayLabel(points.last().date)),
+        key = points.size,
         onPick = { x, w -> sel = ((x / w) * (points.size - 1)).roundToInt().coerceIn(0, points.lastIndex) },
     ) {
         val stepX = size.width / (points.size - 1).coerceAtLeast(1)
-        val barW = (stepX * 0.55f).coerceAtLeast(2f)
+        val barW = (stepX * 0.55f).coerceAtLeast(1.dp.toPx())
         loads.forEachIndexed { i, l ->
             if (l <= 0) return@forEachIndexed
             val h = (l / s.span * size.height).toFloat()
@@ -188,9 +219,48 @@ fun LoadChart(points: List<Snapshot.ChartPoint>) {
                 Offset(i * stepX - barW / 2, size.height - h), Size(barW, h))
         }
         marker(sel, points.size, T.Muted)
-        polyline(atl, s, T.Amber, 2.5f)
-        polyline(ctl, s, T.Green, 3f)
+        polyline(atl, s, T.Amber, 1.dp)
+        polyline(ctl, s, T.Green, 1.25.dp)
         dot(sel, points.size, points[sel].atl, s, T.Amber)
         dot(sel, points.size, points[sel].ctl, s, T.Green)
+    }
+}
+
+/**
+ * Körpergewicht: einzelne Wiegetage als Punkte, das 7-Tage-Mittel als Linie.
+ *
+ * Die Linie ist die Aussage, die Punkte sind das Rauschen darum — ein einzelner Wert schwankt
+ * mit Flüssigkeit und Glykogen leicht um ein halbes Kilo. Nicht gewogene Tage bleiben leer,
+ * statt mit dem Vortageswert aufgefüllt zu werden.
+ */
+@Composable
+fun WeightChart(points: List<Snapshot.WeightPoint>) {
+    if (points.size < 2) return
+    var sel by remember(points.size) { mutableStateOf(points.lastIndex) }
+    val kg = points.map { it.kg }
+    val mean = points.map { it.mean7 }
+    val s = scaleOf(kg + mean, pad = 0.15)
+    val cDot = T.hex("#8A97A8"); val cLine = T.hex("#F472B6")
+    val p = points[sel]
+
+    ChartFrame(
+        title = "Gewicht · ${points.size} Tage",
+        legend = listOf("gewogen" to cDot, "7-Tage-Mittel" to cLine),
+        readout = "${dayLabel(p.date)} · " + (p.kg?.let { "${fmt(it, 1)} kg" } ?: "nicht gewogen") +
+            (p.mean7?.let { " · 7-T-Mittel ${fmt(it, 1)} kg" } ?: ""),
+        yLabels = listOf(fmt(s.max, 1), fmt((s.min + s.max) / 2, 1), fmt(s.min, 1)),
+        xLabels = listOf(dayLabel(points.first().date),
+            dayLabel(points[points.size / 2].date), dayLabel(points.last().date)),
+        key = points.size,
+        onPick = { x, w -> sel = ((x / w) * (points.size - 1)).roundToInt().coerceIn(0, points.lastIndex) },
+    ) {
+        marker(sel, points.size, T.Muted)
+        val stepX = size.width / (points.size - 1).coerceAtLeast(1)
+        kg.forEachIndexed { i, v ->
+            if (v != null) drawCircle(cDot.copy(alpha = .7f), radius = 1.5.dp.toPx(), center = Offset(i * stepX, s.y(v, size.height)))
+        }
+        polyline(mean, s, cLine, 1.25.dp)
+        dot(sel, points.size, points[sel].mean7, s, cLine)
+        dot(sel, points.size, points[sel].kg, s, T.Text)
     }
 }

@@ -11,8 +11,10 @@ import kotlinx.serialization.Serializable
  */
 @Serializable
 data class Snapshot(
+    /** Hauptzahl = Basiswert (Erholung aus den Messwerten), überall gleich dargestellt: Ring, Widgets, Benachrichtigung. */
     val score: Int? = null,
     val baseScore: Int? = null,
+    /** Belastungsabzug (Trainingsverlauf); wird nur klein als „Belastung −n“ angezeigt, wenn > 0. */
     val deduction: Int = 0,
     val word: String = "",
     val colorHex: String = "#8A97A8",
@@ -27,13 +29,46 @@ data class Snapshot(
     val limits: List<String> = emptyList(),
     val loadNote: String = "",
     val hrvDate: String? = null,
+    /** Tag, für den STÖRFAKTOREN eingetragen werden (HRV-Messtag, wenn aktuell, sonst heute). */
+    val entryDate: String? = null,
     val confounders: List<String> = emptyList(),
+    /** Tag, für den ein NICKERCHEN eingetragen wird: immer der Tag der Auswertung. Fehlt in älteren Dateien. */
+    val napDate: String? = null,
     val napMinutesToday: Int = 0,
     /** Einordnung in die eigene Verteilung — ohne sie wirkt jeder Wert pauschal hoch. */
     val scoreContext: String? = null,
     val progression: Progression? = null,
     val chart: List<ChartPoint> = emptyList(),
+    /** Gewichtsreihe für das Diagramm; leer, solange kein Gewicht übertragen wird. */
+    val weight: List<WeightPoint> = emptyList(),
+    /** Hinweis zur heute geplanten Einheit aus dem Kalender; null ohne Plan. */
+    val plan: Plan? = null,
+    /** Einzeiler zur geplanten Einheit von morgen; null ohne Plan. */
+    val planTomorrow: String? = null,
+    /** Befinden: heutiger Eintrag, Verlauf der letzten 28 Tage, Auffälligkeiten. */
+    val wellbeing: Wellbeing? = null,
 ) {
+    /**
+     * @param today die heutigen Werte je Item (Reihenfolge wie [Wellbeing.ITEMS]); null = nicht angegeben
+     * @param rows je Item 28 Tage (ältester zuerst), Werte 1–4 oder null
+     */
+    @Serializable data class Wellbeing(
+        val date: String, val today: List<Int?>, val entered: Boolean,
+        val rows: List<WellbeingRow>, val findings: List<String>, val entries28: Int) {
+        companion object {
+            /** Feldnamen in der Reihenfolge der Abfrage. */
+            val ITEMS = listOf("fatigue", "soreness", "stress", "mood", "motivation", "injury")
+        }
+    }
+    @Serializable data class WellbeingRow(val label: String, val cells: List<Int?>, val summary: String)
+    /**
+     * @param fitLabel „passt“, „mit Anpassung“, „eher nicht“ oder „erledigt“
+     * @param short Kurzform für die Morgenmeldung
+     */
+    @Serializable data class Plan(
+        val name: String, val kind: String, val summary: String,
+        val fitLabel: String, val colorHex: String, val text: String, val short: String)
+    @Serializable data class WeightPoint(val date: String, val kg: Double? = null, val mean7: Double? = null)
     @Serializable data class ChartPoint(
         val date: String, val ctl: Double? = null, val atl: Double? = null,
         val tsb: Double? = null, val hrv: Double? = null, val load: Double = 0.0)
@@ -43,7 +78,9 @@ data class Snapshot(
     @Serializable data class Tile(val label: String, val value: String, val sub: String)
     @Serializable data class Thresholds(
         val outdoorFtp: Int? = null, val indoorFtp: Int? = null, val eftp: Int? = null,
-        val lthr: Int? = null, val maxHr: Int? = null, val staleMessage: String? = null)
+        val lthr: Int? = null, val maxHr: Int? = null, val staleMessage: String? = null,
+        /** Outdoor-FTP je Kilogramm (7-Tage-Mittel des Gewichts); null ohne Gewichtsdaten. */
+        val ftpPerKg: Double? = null)
     @Serializable data class Row(
         val label: String, val note: String, val value: String,
         val delta: String?, val deltaKind: String, val reason: String?)

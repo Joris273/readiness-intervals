@@ -99,12 +99,28 @@ object EffortQuality {
     }
 
     /**
+     * NACH PLAN GEFAHREN = KEIN MAXIMALVERSUCH. Bei einer gekoppelten Kalendereinheit war die
+     * Leistung vorgegeben (auf der Rolle im ERG-Modus sogar erzwungen): 3×9 min bei 95 % FTP
+     * sagen nichts darüber, was an diesem Tag maximal möglich gewesen wäre. Feldwerte für
+     * Critical Power und eFTP sind nur aus MAXIMALEN Anstrengungen gültig (Karsten 2014), und
+     * ein belastbares Leistungsprofil braucht gezielte Tests (Leo et al. 2022). Ausnahme:
+     * ein als Rennen markierter Tag.
+     *
+     * An echten Daten eines Athleten mit strukturiertem Plan (fast alle Einheiten nach Plan): die
+     * App zählte jede Einheit mit IF ≥ 0,85 als Versuch und meldete „Leistung fällt", obwohl seit
+     * dem letzten Test schlicht niemand an die Grenze gegangen war.
+     */
+    fun maxEffortPossible(s: Session): Boolean = s.race || !s.planned
+
+    /**
      * Konnte im Fenster überhaupt ein eFTP-setzender Antritt stattgefunden haben?
      * intervals.icu hebt eFTP nur bei maximalen Antritten an und lässt ihn sonst
      * zerfallen — dieselbe Maximum-Falle wie bei den Kraftdauern.
      */
     fun canSetEftp(s: Session, hrCeiling: Double?, p: ScoringParams = ScoringParams.DEFAULT): Boolean {
-        if ((s.intensity ?: 0.0) >= 0.85) return true
+        if (s.race) return true
+        if (!maxEffortPossible(s)) return false
+        if ((s.intensity ?: 0.0) >= p.effort.eftpUnplannedIf) return true
         val t = s.torque ?: return false
         return isAttempt(t, DurationKey.D300, hrCeiling, p) || isAttempt(t, DurationKey.D600, hrCeiling, p)
     }

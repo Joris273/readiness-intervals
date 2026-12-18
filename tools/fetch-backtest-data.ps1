@@ -21,7 +21,7 @@ $h = @{ Authorization = $auth }
 $base = "https://intervals.icu/api/v1/athlete/$Athlete"
 $fields = "id,type,trainer,start_date_local,moving_time,icu_training_load,icu_intensity,icu_zone_times,icu_eftp," +
           "icu_weighted_avg_watts,icu_normalized_watts,icu_average_watts,average_watts,average_heartrate,icu_average_hr," +
-          "average_hr,icu_decoupling,decoupling"
+          "average_hr,icu_decoupling,decoupling,average_cadence"
 $w = Invoke-RestMethod -Headers $h -Uri "$base/wellness?oldest=$oldest&newest=$newest"
 $a = Invoke-RestMethod -Headers $h -Uri "$base/activities?oldest=$oldest&newest=$newest&fields=$fields"
 $json = @{ wellness = @($w); activities = @($a) } | ConvertTo-Json -Depth 8 -Compress
