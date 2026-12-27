@@ -1,7 +1,6 @@
 package com.readiness.app.repo
 
 import com.readiness.app.data.AppLog
-import com.readiness.app.data.IcuClient
 import com.readiness.app.data.IcuException
 import com.readiness.app.data.TorqueEntry
 import com.readiness.app.data.TorqueStore
@@ -36,8 +35,6 @@ class TorqueRepository(
     private val streams: (activityId: String) -> Map<String, List<Double?>>,
     private val store: TorqueStore,
 ) {
-    constructor(client: IcuClient, store: TorqueStore) : this({ id -> client.streams(id) }, store)
-
     data class Result(val sessions: List<Session>, val scan: TorqueScan)
 
     /** In diesem Prozess gescheiterte Abrufe — sie stellen sich hinten an, statt das Budget zu blockieren. */

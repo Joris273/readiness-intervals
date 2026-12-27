@@ -1,3 +1,5 @@
+app/src/main/java/com/readiness/app/MainActivity.kt
+app/src/main/java/com/readiness/app/ReadinessApp.kt
 app/src/main/java/com/readiness/app/data/ApiModels.kt
 app/src/main/java/com/readiness/app/data/AppLog.kt
 app/src/main/java/com/readiness/app/data/AthleteClock.kt
@@ -12,8 +14,10 @@ app/src/main/java/com/readiness/app/data/Snapshot.kt
 app/src/main/java/com/readiness/app/data/SnapshotMapper.kt
 app/src/main/java/com/readiness/app/data/Stores.kt
 app/src/main/java/com/readiness/app/data/Subjective.kt
+app/src/main/java/com/readiness/app/data/Vo2maxStore.kt
 app/src/main/java/com/readiness/app/domain/AnalysisConfig.kt
 app/src/main/java/com/readiness/app/domain/BodyWeight.kt
+app/src/main/java/com/readiness/app/domain/CyclingVo2max.kt
 app/src/main/java/com/readiness/app/domain/DomainModels.kt
 app/src/main/java/com/readiness/app/domain/EffortQuality.kt
 app/src/main/java/com/readiness/app/domain/LoadHistory.kt
@@ -28,13 +32,12 @@ app/src/main/java/com/readiness/app/domain/Stats.kt
 app/src/main/java/com/readiness/app/domain/Streams.kt
 app/src/main/java/com/readiness/app/domain/SubjectiveTrends.kt
 app/src/main/java/com/readiness/app/domain/Zones.kt
-app/src/main/java/com/readiness/app/MainActivity.kt
-app/src/main/java/com/readiness/app/ReadinessApp.kt
 app/src/main/java/com/readiness/app/repo/DemoData.kt
 app/src/main/java/com/readiness/app/repo/IcuMapper.kt
 app/src/main/java/com/readiness/app/repo/IcuRepository.kt
 app/src/main/java/com/readiness/app/repo/ReadinessRepository.kt
 app/src/main/java/com/readiness/app/repo/TorqueRepository.kt
+app/src/main/java/com/readiness/app/repo/Vo2maxRepository.kt
 app/src/main/java/com/readiness/app/ui/Charts.kt
 app/src/main/java/com/readiness/app/ui/DashboardScreen.kt
 app/src/main/java/com/readiness/app/ui/Dialogs.kt
@@ -43,6 +46,7 @@ app/src/main/java/com/readiness/app/ui/ProgressionUi.kt
 app/src/main/java/com/readiness/app/ui/ReadinessViewModel.kt
 app/src/main/java/com/readiness/app/ui/Theme.kt
 app/src/main/java/com/readiness/app/ui/UiTexts.kt
+app/src/main/java/com/readiness/app/ui/Vo2maxUi.kt
 app/src/main/java/com/readiness/app/ui/Wellbeing.kt
 app/src/main/java/com/readiness/app/widget/ScoreMiniWidget.kt
 app/src/main/java/com/readiness/app/widget/ScoreWidget.kt
@@ -53,6 +57,7 @@ app/src/test/java/com/readiness/app/AthleteClockTest.kt
 app/src/test/java/com/readiness/app/AtomicWriteTest.kt
 app/src/test/java/com/readiness/app/BacktestTest.kt
 app/src/test/java/com/readiness/app/CrossCheckTest.kt
+app/src/test/java/com/readiness/app/CyclingVo2maxTest.kt
 app/src/test/java/com/readiness/app/DateTextTest.kt
 app/src/test/java/com/readiness/app/IcuMapperTest.kt
 app/src/test/java/com/readiness/app/LimitCodesTest.kt
@@ -72,6 +77,9 @@ app/src/test/java/com/readiness/app/SubjectiveTest.kt
 app/src/test/java/com/readiness/app/TestData.kt
 app/src/test/java/com/readiness/app/TorqueCacheTest.kt
 app/src/test/java/com/readiness/app/UiTextsTest.kt
+app/src/test/java/com/readiness/app/Vo2maxParityTest.kt
+app/src/test/java/com/readiness/app/Vo2maxRepositoryTest.kt
+app/src/test/java/com/readiness/app/Vo2maxSnapshotTest.kt
 app/src/test/java/com/readiness/app/WeightTest.kt
 app/src/test/java/com/readiness/app/WellbeingTest.kt
 app/src/test/java/com/readiness/app/WidgetTextTest.kt

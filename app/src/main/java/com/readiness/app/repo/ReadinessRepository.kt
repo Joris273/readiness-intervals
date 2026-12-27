@@ -16,8 +16,10 @@ import com.readiness.app.data.SnapshotStore
 import com.readiness.app.data.SubjectiveOverlay
 import com.readiness.app.data.SubjectiveRecord
 import com.readiness.app.data.TorqueStore
+import com.readiness.app.data.Vo2maxStore
 import com.readiness.app.R
 import com.readiness.app.domain.AnalysisConfig
+import com.readiness.app.domain.CyclingVo2max
 import com.readiness.app.domain.Session
 import com.readiness.app.domain.TorqueScan
 import com.readiness.app.domain.ReadinessEngine
@@ -46,7 +48,10 @@ class ReadinessRepository internal constructor(context: Context) {
     private val client = IcuClient { prefs.apiKey to prefs.athlete }
     private val icu = IcuRepository(client, meta)
     private val torqueStore = TorqueStore(context)
-    private val torque = TorqueRepository(client, torqueStore)
+    /* Kraftdaten und VO2max teilen sich den Stream einer neuen Fahrt, statt ihn zweimal zu holen. */
+    private val recentStreams = RecentStreams { id -> client.streams(id) }
+    private val torque = TorqueRepository(recentStreams::get, torqueStore)
+    private val vo2max = Vo2maxRepository(client::rides, recentStreams::get, client::rawHeartRate, Vo2maxStore(context))
     private val snapshots = SnapshotStore(context)
     private val rawStore = RawStore(context)
     private val scoreHistory = ScoreHistoryStore(context)
@@ -174,10 +179,19 @@ class ReadinessRepository internal constructor(context: Context) {
            dem Cache macht die Daten nicht frischer. */
         val snap = SnapshotMapper.map(result, cfg, ctx).let {
             if (isDemo || bundle.savedAt <= 0) it else it.copy(updatedAt = bundle.savedAt)
-        }
+        }.copy(vo2max = vo2maxView(bundle, today))
         snapshots.save(snap)
         return snap to result
     }
+
+    /**
+     * Rad-VO2max für die Anzeige, aus gespeicherten Auswertungen und ohne Netz. Steht neben dem Score:
+     * scheitert sie, fehlt nur die Kachel.
+     */
+    private fun vo2maxView(bundle: RawBundle, today: LocalDate): Snapshot.Vo2max? = AppLog.attempt("VO2max auswerten") {
+        val r = if (isDemo) CyclingVo2max.result(DemoData.vo2maxRides(today), complete = true, open = 0) else vo2max.result(bundle)
+        SnapshotMapper.vo2max(r, today)
+    }.getOrNull()
 
     /** Demo: Score-Verlauf der letzten Wochen einmalig nachrechnen, damit die Einordnung sichtbar ist. */
     private fun backfillDemoHistory(mapped: IcuMapper.RawData, sessions: List<Session>, cfg: AnalysisConfig, today: LocalDate) {
@@ -285,13 +299,14 @@ class ReadinessRepository internal constructor(context: Context) {
             meta.athleteZone = null
             meta.athleteId = null
         }
-        if (changed) { memRaw = null; rawStore.clear() }
+        if (changed) { memRaw = null; rawStore.clear(); vo2max.resume() }
         otherAthlete
     }
 
     /** Alles, was an einem Athleten hängt und nicht aus dem nächsten Abruf neu entsteht. Unter dem Mutex aufrufen. */
     private fun forgetAthleteData() {
         torqueStore.clear()
+        vo2max.reset()
         scoreHistory.clear()
         prefs.clearNapsAndConfounders()
     }
@@ -310,6 +325,15 @@ class ReadinessRepository internal constructor(context: Context) {
         val mapped = icu.map(bundle, today)
         val enriched = torque.enrich(mapped.sessions, mapped.thresholds, cfg, today, budget = 6, allowNetwork = true)
         enriched.scan.missing
+    }
+
+    /**
+     * Ein Schritt der VO2max-Auswertung: neue Radfahrten holen und je Fahrt einmal auswerten, OHNE
+     * den Snapshot anzufassen — das macht [evaluateCurrent].
+     */
+    suspend fun vo2maxBatch(today: LocalDate = athleteToday()): Vo2maxRepository.Step = mutex.withLock {
+        if (isDemo || prefs.apiKey.isBlank()) return@withLock Vo2maxRepository.Step(0, false)
+        vo2max.step(raw(prefs.config(), today, forceNetwork = false), today, budget = 6)
     }
 
     /** Auswertung aus Rohdaten und Kraft-Cache, ohne neue Streams. Für Zwischenstände und den Abschluss. */

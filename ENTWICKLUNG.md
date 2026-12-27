@@ -5,8 +5,8 @@ aufgebaut ist und worauf man achten muss.
 
 ```
 app\        Android-App (Kotlin, Jetpack Compose, Glance-Widget, WorkManager)
-docs\       Screenshots, Architekturüberblick (architecture.md)
-tools\      Dateiliste für die CI, Abruf von Backtest-Daten
+docs\       Screenshots, Architekturüberblick (architecture.md), Verfahren der Rad-VO2max (VO2MAX.md)
+tools\      Dateiliste für die CI, Abruf von Backtest-Daten, Kalibrierung der Rad-VO2max (vo2max\)
 ```
 
 ---
@@ -27,7 +27,7 @@ tools\      Dateiliste für die CI, Abruf von Backtest-Daten
 # local.properties anlegen (einmalig pro Rechner, per .gitignore ausgeschlossen)
 #   sdk.dir=C\:\\Users\\<du>\\Android\\sdk
 #   readiness.signing.file=C\:\\<Pfad außerhalb des Repos>\\signing.properties   (optional)
-.\gradlew.bat :app:testDebugUnitTest   # 265 Unit-Tests (1 übersprungen: Backtest ohne Daten)
+.\gradlew.bat :app:testDebugUnitTest   # 332 Unit-Tests (3 übersprungen ohne lokale Daten: Backtest, VO2max-Gegenprobe)
 .\gradlew.bat :app:assembleDebug       # -> app\build\outputs\apk\debug\app-debug.apk
 .\gradlew.bat :app:assembleDemo        # Demo mit synthetischen Daten, eigene Kennung
 .\gradlew.bat :app:assembleCanary      # Probe-Build: R8 wie im Release, eigene Kennung, Demo-Daten
@@ -56,7 +56,7 @@ Kraftdaten-Cache verloren.
 
 > Die Releases sind mit diesem Zertifikat signiert (SHA-256):
 > `9a86b60977921d41dd1a2ecb605e17a20aea5647a78afb6fa1d23cade642cf33`
-> Prüfen lässt es sich mit `apksigner verify --print-certs readiness-4.4.apk`.
+> Prüfen lässt es sich mit `apksigner verify --print-certs readiness-4.5.apk`.
 
 **CI (GitHub Actions):** Prüft zuerst die Dateiliste (`tools/expected-files.txt`), kompiliert, führt
 die Tests aus und baut die APK. Mit den Repository-Secrets `READINESS_KEYSTORE_B64`,
@@ -111,6 +111,8 @@ vollständig durch Unit-Tests abgedeckt (`app\src\test\…`).
 | `MissingDataTest` | fehlende, veraltete und ungültige Werte, Mindestdatenlage, Schlaf, Ruhepuls, Tageseintrag ohne HRV |
 | `TorqueCacheTest` | Kraft-Cache: ein Stream-Abruf je Einheit, Drehmomentarbeit in jedem Auswertungspfad, gescheiterte Abrufe, FTP-Änderung |
 | `WeightTest` | Körpergewicht: echte Wiegetage, Trend, akuter Abfall und schneller Verlust (Fehlhinweise bei reinem Rauschen < 5 % bzw. < 2 %), keine Wirkung auf Score und Ampel |
+| `CyclingVo2maxTest`, `Vo2maxRepositoryTest`, `Vo2maxSnapshotTest` | Rad-VO2max: Rechenkern an nachrechenbaren Fahrten (Pausen, Rollphasen, Aussetzer), jede Fahrt genau einmal, Netzfehler, fehlende Angaben, Prüfung der HFmax am ungekappten Puls, Kachel und Texte, Stand aus Version 4.4 lesbar |
+| `Vo2maxParityTest` | Kotlin gegen die Python-Referenz auf echten Fahrten, höchstens 0,1 Unterschied (übersprungen ohne lokale Daten) |
 | `SubjectiveTest`, `ScoreFunctionsTest`, `StreamsTest`, `ScoreHistoryTest`, `AtomicWriteTest`, `SnapshotTextTest`, `WidgetTextTest` | Teilfunktionen |
 | `BacktestTest` | echte Daten Tag für Tag (übersprungen ohne Daten) |
 
@@ -135,6 +137,9 @@ Die Datei gehört außerhalb des Repositorys und wird nicht eingecheckt. `backte
 `raw*.json` sind per `.gitignore` ausgeschlossen, denn die Daten enthalten persönliche
 Gesundheitsdaten. Der Backtest ist eine Kalibrierhilfe, keine Prüfung.
 
+**Rad-VO2max neu kalibrieren:** Werkzeuge in `tools\vo2max\`, Anleitung und Herkunft jedes Parameters in
+[docs/VO2MAX.md](docs/VO2MAX.md). Alle Daten dafür bleiben im ignorierten Ordner `Daten\`.
+
 ---
 
 ## 5. Aufbau der App
@@ -148,12 +153,14 @@ Gesundheitsdaten. Der Backtest ist eine Kalibrierhilfe, keine Prüfung.
 | `domain\Progression.kt`, `EffortQuality.kt` | Formaufbau: Dosis gegen Antwort, Maximalversuche |
 | `domain\BodyWeight.kt` | Körpergewicht: relative Leistung, Trend, Hinweise — kein Teil des Scores |
 | `domain\Streams.kt` | Roh-Streams: 1-Hz-Raster, Artefakte, Kraftfenster |
+| `domain\CyclingVo2max.kt` | Rad-VO2max: Fahrt, Verlauf, Güte — kein Teil des Scores, Parameter stehen in der Datei |
 | `domain\ScoringParams.kt` | Schwellen und Gewichte der Regeln (Kurvenformen und einzelne Fenster stehen in den Auswertungsdateien) |
 | `domain\Reasons.kt` | Entscheidungen als Codes |
 | `data\SnapshotMapper.kt` | **alle** Texte der App |
 | `data\…Store.kt`, `AtomicWrite.kt` | Caches, atomar geschrieben |
 | `repo\ReadinessRepository.kt` | Orchestrierung, eine Instanz je Prozess, Mutex |
 | `repo\IcuRepository.kt`, `IcuMapper.kt`, `TorqueRepository.kt` | Abruf und Übersetzung |
+| `repo\Vo2maxRepository.kt` | neue Radfahrten für die VO2max finden, je einmal auswerten, HFmax prüfen |
 | `repo\DemoData.kt` | synthetischer Athlet für den Demo-Build |
 | `ui\`, `widget\`, `work\` | Oberfläche, Homescreen-Widgets, Hintergrundläufe |
 

@@ -43,6 +43,8 @@ data class UiState(
     val settingsLost: Boolean = false,
     /** Heutiges Befinden ist eingetragen, aber noch nicht an intervals.icu übertragen. */
     val wellbeingPending: Boolean = false,
+    /** Radfahrten werden für die VO2max ausgewertet; den Fortschritt zeigt die Kachel selbst. */
+    val ridesFilling: Boolean = false,
 )
 
 data class SettingsState(
@@ -197,6 +199,38 @@ class ReadinessViewModel(app: Application) : AndroidViewModel(app) {
                 _state.value = _state.value.copy(filling = false)
                 WidgetUpdater.update(getApplication())
             }
+            fillRides()
+        }
+    }
+
+    /**
+     * Rad-VO2max: neue Fahrten auswerten, nach den Kraftdaten und unabhängig davon, ob die
+     * vollständig wurden. Beim ersten Start sind es die Fahrten der letzten zwölf Monate — der Stand
+     * erscheint nach dem ersten Schritt, der Verlauf wächst danach mit.
+     */
+    private suspend fun fillRides() {
+        try {
+            var open = Int.MAX_VALUE
+            var unshown = false
+            for (step in 0 until 80) {
+                val r = withContext(Dispatchers.IO) { repo.vo2maxBatch() }
+                unshown = unshown || r.changed           // Regelfall ohne neue Fahrt: nichts anfassen
+                if (r.open > 0) _state.value = _state.value.copy(ridesFilling = true)
+                if (unshown && (step == 0 || step % SHOW_EVERY == SHOW_EVERY - 1)) {
+                    _state.value = _state.value.copy(snapshot = withContext(Dispatchers.IO) { repo.evaluateCurrent() })
+                    unshown = false
+                }
+                if (r.open == 0 || r.open >= open) break
+                open = r.open
+                delay(250)
+            }
+            if (unshown) _state.value = _state.value.copy(snapshot = withContext(Dispatchers.IO) { repo.evaluateCurrent() })
+        } catch (c: CancellationException) {
+            throw c
+        } catch (_: Exception) {
+            // wie beim Nachladen der Kraftdaten: bestes Bemühen
+        } finally {
+            _state.value = _state.value.copy(ridesFilling = false)
         }
     }
 

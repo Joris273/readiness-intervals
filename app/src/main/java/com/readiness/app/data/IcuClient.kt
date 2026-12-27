@@ -76,6 +76,11 @@ class IcuClient(private val credentials: () -> Pair<String, String>) {
             get("/athlete/${athlete()}/activities?oldest=$oldest&newest=$newest$f"))
     }
 
+    /** Aktivitäten mit Gewicht, HFmax und Herkunft — für die VO2max-Schätzung; ein Abruf je Zeitraum. */
+    fun rides(oldest: String, newest: String): List<RideDto> =
+        AppJson.decodeFromString(ListSerializer(RideDto.serializer()),
+            get("/athlete/${athlete()}/activities?oldest=$oldest&newest=$newest&fields=${RideDto.FIELDS}"))
+
     /** Athletenprofil; wirft bei Fehlschlag wie jeder andere Abruf. */
     fun profile(): AthleteProfileDto =
         AppJson.decodeFromString(AthleteProfileDto.serializer(), get("/athlete/${athlete()}"))
@@ -94,6 +99,12 @@ class IcuClient(private val credentials: () -> Pair<String, String>) {
     /** Roh-Streams inklusive Zeitachse — nötig, um die Abtastrate zu prüfen. Wirft bei unbekannter Antwortform. */
     fun streams(activityId: String, types: String = "watts,cadence,heartrate,time"): Map<String, List<Double?>> =
         StreamParser.parse(get("/activity/$activityId/streams.json?types=$types"))
+
+    /**
+     * Ungekappter Puls einer Aktivität. In `heartrate` ersetzt intervals.icu alles über der hinterlegten HFmax;
+     * die Originalwerte stehen gesondert in `raw_heartrate`.
+     */
+    fun rawHeartRate(activityId: String): Map<String, List<Double?>> = streams(activityId, "time,raw_heartrate")
 
     companion object {
         const val BASE = "https://intervals.icu/api/v1"

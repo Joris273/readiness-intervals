@@ -7,6 +7,7 @@ signing.properties
 *.pem
 
 # --- Persönliche Daten (Rohdaten für den Backtest, Exporte) ---
+/Daten/
 backtest*.json
 raw*.json
 *.fit
@@ -25,6 +26,9 @@ captures/
 *.aab
 .idea/
 *.iml
+
+# --- Python (tools/vo2max) ---
+__pycache__/
 
 # --- Protokolle ---
 *.log

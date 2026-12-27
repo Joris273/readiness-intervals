@@ -6,7 +6,7 @@ Paketwurzel: `app/src/main/java/com/readiness/app/`.
 ## Schichten
 | Schicht | Inhalt | Ort |
 |---|---|---|
-| UI | ein Bildschirm (`DashboardScreen`), zwei Dialoge, Canvas-Diagramme, `ReadinessViewModel` (StateFlow) | `ui/` |
+| UI | ein Bildschirm (`DashboardScreen`), zwei Dialoge, Detailansicht Rad-VO2max (`Vo2maxUi`), Canvas-Diagramme, `ReadinessViewModel` (StateFlow) | `ui/` |
 | Widget | Glance, zwei Widgets, lesen nur `snapshot.json` | `widget/` |
 | Hintergrund | WorkManager: `DailyWorker` (06:30, Benachrichtigung), `WidgetRefreshWorker` (6 h) | `work/Workers.kt` |
 | Repository | Prozess-Singleton `ReadinessRepository` mit Mutex, Roh-Cache 4 h / 15 min | `repo/` |
@@ -19,12 +19,25 @@ Paketwurzel: `app/src/main/java/com/readiness/app/`.
 (`MetricsBuilder` → `LoadHistoryAnalyzer` → `ScoreEngine` → `ProgressionAnalyzer`) → `SnapshotMapper`
 (alle Texte) → `snapshot.json` → UI und Widget.
 
+Daneben, ohne Verbindung zum Score: `Vo2maxRepository` (Fahrtenliste und Streams → `CyclingVo2max` →
+`vo2max.json`) → `SnapshotMapper.vo2max` → `Snapshot.vo2max` → Kachel und Detailansicht. Fahrten an der HFmax holen
+zusätzlich `raw_heartrate`. Verfahren, Parameter und Neukalibrierung: `docs/VO2MAX.md`, Referenz in Python:
+`tools/vo2max/`.
+
 ## Feste Regeln
 - Domäne liefert nur Codes (`domain/Reasons.kt`), Texte entstehen in `data/SnapshotMapper.kt`.
 - CTL/ATL werden nicht selbst gerechnet, sondern aus der Wellness-Reihe übernommen.
 - Jeder Auswertungspfad (voller Abruf, Widget-Lauf, Neuauswertung) muss denselben Tag gleich bewerten.
 - Neues Feld in einem API-Modell → `RawBundle.SCHEMA` erhöhen.
 - Schwellen nur zusammen mit `MonteCarloTest` / `ProgressionTest` ändern.
+- **Rad-VO2max** fließt nie in den Score ein. Sie hat ein eigenes Fahrten-Modell (`RideDto`), damit neue Felder
+  `RawBundle.SCHEMA` nicht berühren. Neue Fahrten erkennt sie an den vorhandenen Rohdaten, nur dann geht sie ins
+  Netz. Den Stream einer neuen Fahrt teilt sie sich mit den Kraftdaten (`RecentStreams`). Rechnung ändern heißt:
+  `method.py` und `CyclingVo2max.kt` gemeinsam, `VERSION` erhöhen, `Vo2maxParityTest` laufen lassen.
+  Geeicht wird am Rechenweg von Garmin bei gleicher HFmax und gleichem Gewicht, nie an der damaligen Anzeige: Dort
+  steckt eine falsche HFmax mit drin. Im Morgenlauf läuft sie zuletzt, nach Widget und Meldung.
+- `/Daten/` (Garmin-Export, Zwischenstände, Ergebnisse) ist ignoriert und bleibt lokal; nichts daraus gehört in
+  Code, Tests oder Doku außer den abgeleiteten Parametern.
 - Neue oder gelöschte `.kt`-Dateien in `tools/expected-files.txt` nachführen (CI).
 - Morgenlauf: `Scheduler.ensureDaily` (KEEP) nur aus `MainActivity`, damit das Öffnen der App einen
   wartenden Lauf nicht verschiebt; `Scheduler.scheduleDaily` (UPDATE) nur vom Lauf selbst nach dem Abschluss.
@@ -70,7 +83,8 @@ den Probe-Build abstürzen (WorkManager-Datenbank per Reflection, Konstruktor en
 Probe-Build UND ein Hintergrundlauf damit funktionieren.
 Build-Typen debug, demo, canary, release (R8).
 Die APK enthält eine native Bibliothek (`libandroidx.graphics.path.so` aus Compose), 16-KB-ausgerichtet.
-Tests: JVM-Unit-Tests der Domäne (`:app:testDebugUnitTest`), keine UI-Tests.
+Tests: JVM-Unit-Tests (`:app:testDebugUnitTest`), keine UI-Tests. `Vo2maxParityTest` und `BacktestTest` brauchen
+lokale Daten und werden sonst übersprungen.
 
 Der Debug-Build wird in der CI (Umgebungsvariable `CI=true`) nie mit dem Release-Schlüssel signiert;
 mit Signier-Secrets baut die CI zusätzlich die Release-APK.
@@ -157,6 +171,24 @@ mit Signier-Secrets baut die CI zusätzlich die Release-APK.
 - **Erinnerung:** `WellbeingReminderWorker` (OneTime, plant sich per APPEND_OR_REPLACE selbst neu), Uhrzeit
   `SecurePrefs.wellbeingReminderTime` (Vorgabe 09:30), nur ohne heutigen Eintrag; Antippen öffnet die Abfrage
   (`MainActivity.EXTRA_OPEN_WELLBEING`).
+
+### Rad-VO2max (Version 4.5, 27.12.2026)
+Verfahren, Herkunft jedes Parameters und Genauigkeit stehen in `docs/VO2MAX.md`. Hier nur, was den Aufbau betrifft:
+- **Eichung:** `CyclingVo2max.OFFSET`/`SLOPE` stammen aus dem Vergleich mit Garmin bei gleicher HFmax und gleichem
+  Gewicht. Gerechnet wird immer mit den Angaben aus intervals.icu. Die App soll richtige Werte zeigen, nicht eine
+  frühere Geräteanzeige fortsetzen.
+- **Eine HFmax für den ganzen Verlauf:** Ausgewertet und gespeichert wird mit der HFmax zum Datum der Fahrt, gezeigt
+  wird alles auf der heutigen Rad-Sporteinstellung (`CyclingVo2max.result` → `atHrMax`). Eine neue HFmax ist eine
+  bessere Messung und darf keinen Sprung im Verlauf erzeugen.
+- **Prüfung der HFmax:** intervals.icu kappt den Puls an der hinterlegten HFmax. Den Sensor nennt die API nicht, daher
+  zählen nur Fahrten mit Leistungsdaten (fast nie Handgelenk), und die App bittet nur um Prüfung (`maxHrCheck`).
+- **Speicher:** `vo2max.json` hält je Fahrt Rohwert, Gewicht, HFmax und Status. Die Eichung wirkt erst beim Anzeigen;
+  ändert sie sich, stimmt der ganze Verlauf ohne neuen Abruf. Eine andere `VERSION` verwirft die Datei.
+- **Ablauf:** Neue Fahrten erkennt `Vo2maxRepository` an den vorhandenen Rohdaten. In der App füllt das ViewModel den
+  Verlauf in Schritten zu sechs Fahrten, im Morgenlauf `evaluateNewRides` nach Widget und Meldung, höchstens drei Minuten.
+- **Anzeige:** Kachel und Diagramm runden dieselbe gespeicherte Zahl (vier Nachkommastellen), sonst weichen sie um 0,1 ab.
+- **Verworfen:** freie Regression je Fahrt und über Fahrten, Ein-Punkt-Formel, 3-min-Untergrenze, Median,
+  Kalman-Filter (praktisch gleich genau, aber komplizierter), Korrektur zwischen draußen und drinnen (nicht belegt).
 
 ## Gerätetest (Testgerät mit Android 17 / HyperOS 4.0)
 Gemessen am 2026-12-09: Android 17 (SDK 37), HyperOS 4.0, 1220 × 2656 px bei Dichte 520 →

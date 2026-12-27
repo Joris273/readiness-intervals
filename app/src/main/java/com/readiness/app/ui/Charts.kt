@@ -25,7 +25,10 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.readiness.app.data.Snapshot
+import com.readiness.app.data.dayFull
 import com.readiness.app.data.dayShort
+import java.time.LocalDate
+import java.time.format.DateTimeFormatter
 import java.util.Locale
 import kotlin.math.roundToInt
 
@@ -223,6 +226,65 @@ fun LoadChart(points: List<Snapshot.ChartPoint>) {
         polyline(ctl, s, T.Green, 1.25.dp)
         dot(sel, points.size, points[sel].atl, s, T.Amber)
         dot(sel, points.size, points[sel].ctl, s, T.Green)
+    }
+}
+
+/** Ein Kalendertag der VO2max-Reihe: der an diesem Tag gezeigte Stand und die Fahrten des Tages. */
+private class Vo2maxDay(val date: LocalDate, val level: Double?, val rides: List<Snapshot.Vo2maxRide>)
+
+private val MONTH_YEAR = DateTimeFormatter.ofPattern("MMM yy", Locale.GERMANY)
+
+/**
+ * Rad-VO2max der letzten zwölf Monate: der Stand als Linie, die einzelnen Fahrten als Punkte.
+ *
+ * Die Linie ist die Aussage. Sie hält zwischen zwei Fahrten den letzten Stand — genau das, was die
+ * Kachel an diesem Tag gezeigt hätte. Fahrten mit wenig nutzbarer Zeit erscheinen blasser, sie zählen
+ * auch weniger. Die Zeitachse reicht bis heute, damit ein gealterter Stand als solcher erkennbar ist.
+ */
+@Composable
+fun Vo2maxChart(v: Snapshot.Vo2max) {
+    val days = remember(v) {
+        val levels = v.levels.associate { it.date to it.value }          // mehrere Fahrten am Tag: der letzte Stand gilt
+        val rides = v.rides.groupBy { it.date }
+        val start = LocalDate.parse(minOf(v.levels.first().date, v.rides.filter { it.value != null }.minOfOrNull { it.date } ?: v.levels.first().date))
+        val end = maxOf(LocalDate.now(), LocalDate.parse(v.levels.last().date))
+        var level: Double? = null
+        generateSequence(start) { d -> d.plusDays(1).takeIf { !it.isAfter(end) } }.map { d ->
+            level = levels[d.toString()] ?: level
+            Vo2maxDay(d, level, rides[d.toString()].orEmpty())
+        }.toList()
+    }
+    if (days.size < 2) return
+    var sel by remember(days.size) { mutableStateOf(days.lastIndex) }
+    val line = days.map { it.level }
+    val s = scaleOf(line + days.flatMap { d -> d.rides.map { it.value } }, pad = 0.05)
+    val cLine = T.hex("#4CC3FF"); val cDot = T.Muted
+    val p = days[sel]
+    val rideText = when {
+        p.rides.isEmpty() -> "keine Fahrt"
+        else -> p.rides.joinToString(", ") { r -> r.value?.let { "Fahrt ${fmt(it, 1)} (${r.quality})" } ?: "Fahrt nicht gewertet" }
+    }
+
+    ChartFrame(
+        title = "Verlauf",
+        legend = listOf("Stand" to cLine, "Fahrt" to cDot, "Fahrt mit wenig nutzbarer Zeit" to cDot.copy(alpha = .4f)),
+        readout = "${dayFull(p.date.toString())} · Stand ${fmt(p.level, 1)} · $rideText",
+        yLabels = listOf(fmt(s.max, 0), fmt((s.min + s.max) / 2, 0), fmt(s.min, 0)),
+        xLabels = listOf(days.first(), days[days.size / 2], days.last()).map { it.date.format(MONTH_YEAR) },
+        key = days.size,
+        onPick = { x, w -> sel = ((x / w) * (days.size - 1)).roundToInt().coerceIn(0, days.lastIndex) },
+    ) {
+        marker(sel, days.size, T.Muted)
+        val stepX = size.width / (days.size - 1)
+        days.forEachIndexed { i, d ->
+            d.rides.forEach { r ->
+                // je weniger nutzbare Zeit, desto blasser
+                val alpha = when (r.quality) { "gut" -> .8f; "mittel" -> .55f; else -> .35f }
+                if (r.value != null) drawCircle(cDot.copy(alpha = alpha), radius = 1.5.dp.toPx(), center = Offset(i * stepX, s.y(r.value, size.height)))
+            }
+        }
+        polyline(line, s, cLine, 2.dp)
+        dot(sel, days.size, p.level, s, cLine)
     }
 }
 

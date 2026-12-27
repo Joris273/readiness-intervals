@@ -108,6 +108,39 @@ data class ActivityDto(
     }
 }
 
+/**
+ * Radfahrt mit den Angaben, die nur die VO2max-Schätzung braucht (eigener Abruf, siehe
+ * `Vo2maxRepository`). Bewusst nicht in [ActivityDto]: dort würde jedes neue Feld den
+ * Rohdaten-Cache aller Nutzer entwerten ([RawBundle.SCHEMA]).
+ */
+@Serializable
+data class RideDto(
+    val id: String = "",
+    val type: String? = null,
+    val trainer: Boolean? = null,
+    /** Herkunft. Aktivitäten von „STRAVA“ gibt die API nur als leere Hülle ohne Werte heraus. */
+    val source: String? = null,
+    @SerialName("start_date_local") val startDateLocal: String? = null,
+    @SerialName("moving_time") val movingTime: Double? = null,
+    @SerialName("icu_average_watts") val averageWatts: Double? = null,
+    @SerialName("average_heartrate") val averageHeartrate: Double? = null,
+    /** Höchster Puls. intervals.icu kappt ihn an der hinterlegten HFmax, höher als [maxHr] steht er hier nie. */
+    @SerialName("max_heartrate") val topHr: Double? = null,
+    @SerialName("average_temp") val averageTemp: Double? = null,
+    /** Gewicht und HFmax, wie sie zum Datum der Fahrt galten. */
+    @SerialName("icu_weight") val weight: Double? = null,
+    @SerialName("athlete_max_hr") val maxHr: Double? = null,
+) {
+    val indoor: Boolean get() = trainer == true || type == "VirtualRide"
+    val fromStrava: Boolean get() = source.equals("STRAVA", ignoreCase = true)
+    val hasPower: Boolean get() = (averageWatts ?: 0.0) > 0
+
+    companion object {
+        val FIELDS = listOf("id", "type", "trainer", "source", "start_date_local", "moving_time", "icu_average_watts",
+            "average_heartrate", "max_heartrate", "average_temp", "icu_weight", "athlete_max_hr").joinToString(",")
+    }
+}
+
 @Serializable
 data class MmpModelDto(val ftp: Double? = null)
 

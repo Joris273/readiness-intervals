@@ -93,6 +93,12 @@ Formaufbau-Karte. Sie zeigt, ob die Trainingslast auch zu messbar mehr Leistung 
   zeigt die App W/kg, den Verlauf mit 7-Tage-Mittel und zwei Hinweise: ein deutlich niedrigeres
   Morgengewicht (meist Flüssigkeit und Glykogen) und einen schnellen Verlust über Wochen. In den
   Tageswert geht das Gewicht bewusst nicht ein. Gerechnet wird nur mit echten Wiegetagen.
+- **Rad-VO2max (geschätzt):** Aus Leistung, Herzfrequenz und Gewicht deiner Radfahrten schätzt die App eine
+  VO2max und zeigt Trend, Verlauf und Güte, auch für Fahrten, die nicht bei Garmin landen. Geeicht ist sie am
+  Verfahren von Garmin/Firstbeat, gerechnet wird mit HFmax und Gewicht aus intervals.icu. War dein Puls höher
+  als die hinterlegte HFmax, weist die App darauf hin. Beim ersten Start wertet sie die letzten zwölf Monate
+  aus, danach jede neue Fahrt einmal. Der Wert steht für sich und geht nicht in den Tageswert ein. Verfahren,
+  Genauigkeit und Grenzen: [docs/VO2MAX.md](docs/VO2MAX.md).
 - **Tageseintrag:** Powernaps und Störfaktoren wie Alkohol, Reise, Krankheit oder Messartefakt. Sie
   werden aus der Baseline ausgeschlossen und ändern die Deutung, nicht den Messwert.
 - **Homescreen-Widgets** und ein **Morgenlauf** um 06:30 mit Benachrichtigung, sparsam über WorkManager.
@@ -104,13 +110,13 @@ Die neueste APK findest du unter
 
 1. Auf dem Handy die APK herunterladen und öffnen. Android fragt einmalig, ob Installationen aus
    dieser Quelle erlaubt sind.
-2. Oder per PC mit USB-Debugging: `adb install readiness-4.4.apk`.
+2. Oder per PC mit USB-Debugging: `adb install readiness-4.5.apk`.
 3. In der App unter ⚙ den **intervals.icu-API-Key** eintragen (intervals.icu → Settings →
    Developer Settings). Optional kannst du den eigenen Schlafbedarf eintragen (4 bis 12 Stunden,
    leer = aus der Historie).
 4. Für die Werte brauchst du HRV, Ruhepuls und Schlaf in intervals.icu, etwa über Garmin, Oura
    oder Apple Health. Das Befinden trägst du direkt in der App ein. Mit Leistungsmesser und Streams
-   wird die Formaufbau-Karte vollständig.
+   wird die Formaufbau-Karte vollständig; dazu mit HFmax und Gewicht die Rad-VO2max.
 
 Der API-Key liegt verschlüsselt im Android Keystore des Geräts. Die App spricht ausschließlich mit
 intervals.icu. Sie liest dort Wellness, Aktivitäten, Kalender und Sporteinstellungen und schreibt
@@ -120,7 +126,7 @@ nur die sechs Befindensfelder des jeweiligen Tages.
 
 Bauen, Testen, Signieren, Demo-Variante und Aufbau des Codes: **[ENTWICKLUNG.md](ENTWICKLUNG.md)**.
 
-- `app/`: Android-App (Kotlin, Jetpack Compose, Glance, WorkManager; Android 8 bis 17, Ziel-API 37), 265 Unit-Tests
+- `app/`: Android-App (Kotlin, Jetpack Compose, Glance, WorkManager; Android 8 bis 17, Ziel-API 37), 332 Unit-Tests
 - Die gesamte Auswertung (`domain/`) ist reines Kotlin ohne Android und ohne Emulator testbar.
   Die Schwellen und Gewichte der Regeln stehen an einer Stelle (`ScoringParams.kt`); die Ampelschwellen
   sind per Monte-Carlo-Simulation geprüft. Kurvenformen der Teilscores (`ScoreEngine`) und einzelne
@@ -140,7 +146,8 @@ kleinste bedeutsame Änderung) · Foster 1998 (Monotonie) · Williams et al. 201
 al. 2020 (ACWR) · Rønnestad et al. (Blockperiodisierung) · Coggan (Form in % der Fitness) · Friel
 (aerobe Entkopplung) · Seiler (Intensitätsverteilung) · Chavarren & Calbet 1999 (Trittfrequenz
 und Wirkungsgrad) · Cheuvront et al. 2004 (Tagesschwankung des Körpergewichts) · Garthe et al.
-2011 (Geschwindigkeit des Gewichtsverlusts) · Mountjoy et al. 2018 (Energieverfügbarkeit, RED-S).
+2011 (Geschwindigkeit des Gewichtsverlusts) · Mountjoy et al. 2018 (Energieverfügbarkeit, RED-S) ·
+Firstbeat, US 2011/0040193 A1 (Sauerstoffaufnahme aus Radleistung).
 
 ## Hinweise
 

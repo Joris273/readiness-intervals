@@ -4,6 +4,7 @@ import com.readiness.app.domain.AnalysisConfig
 import com.readiness.app.domain.ComponentId
 import com.readiness.app.domain.Confounders
 import com.readiness.app.domain.Corroborator
+import com.readiness.app.domain.CyclingVo2max
 import com.readiness.app.domain.DurationKey
 import com.readiness.app.domain.DurationProgress
 import com.readiness.app.domain.EfEnvironment
@@ -39,6 +40,10 @@ import com.readiness.app.domain.SubjectiveItem
 import com.readiness.app.domain.SubjectiveTrend
 import com.readiness.app.domain.Streams
 import com.readiness.app.domain.Verdict
+import com.readiness.app.domain.Vo2maxResult
+import com.readiness.app.domain.Vo2maxRide
+import com.readiness.app.domain.Vo2maxStatus
+import java.time.LocalDate
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
@@ -191,6 +196,128 @@ object SnapshotMapper {
             },
         )
     }
+
+    // ---------------------------------------------------------------- Rad-VO2max
+
+    private fun qualityText(q: CyclingVo2max.Quality) = when (q) {
+        CyclingVo2max.Quality.GOOD -> "gut"
+        CyclingVo2max.Quality.FAIR -> "mittel"
+        CyclingVo2max.Quality.LOW -> "gering"
+    }
+
+    private fun vo2maxReason(s: Vo2maxStatus) = when (s) {
+        Vo2maxStatus.USED -> ""
+        Vo2maxStatus.HOT -> "draußen über ${f(CyclingVo2max.HOT_C, 0)} °C, Hitze hebt den Puls"
+        Vo2maxStatus.NO_STEADY -> "kein gleichmäßiger Abschnitt mit ausreichend hohem Puls"
+        Vo2maxStatus.NO_POWER -> "keine Leistungsdaten"
+        Vo2maxStatus.NO_HR -> "keine Herzfrequenz"
+        Vo2maxStatus.NO_WEIGHT -> "kein Gewicht in intervals.icu"
+        Vo2maxStatus.NO_MAX_HR -> "keine HFmax in intervals.icu"
+        Vo2maxStatus.STRAVA -> "über Strava importiert, Daten nicht abrufbar"
+        Vo2maxStatus.NO_STREAM -> "keine Sekundendaten"
+    }
+
+    private fun trendText(d: Double): String {
+        val arrow = when { d >= CyclingVo2max.TREND_MIN -> "↗"; d <= -CyclingVo2max.TREND_MIN -> "↘"; else -> "→" }
+        return "$arrow ${if (d == 0.0) "±" else sgn(d)}${f(d)} in ${CyclingVo2max.TREND_DAYS} Tagen"
+    }
+
+    /**
+     * Passt die HFmax aus intervals.icu zu dem, was gemessen wurde? Sie ist der größte Fehlerhebel der Schätzung, und
+     * intervals.icu selbst zeigt nie einen höheren Puls als die hinterlegte HFmax. Welcher Sensor gemessen hat, sagt die
+     * API nicht: Deshalb bittet die App um Prüfung und rechnet nie von sich aus mit einem anderen Wert. Fahrten ohne
+     * Leistung, bei denen oft die Uhr am Handgelenk misst, haben hier schon keinen Höchstwert mehr.
+     *
+     * @return Satz für die Detailansicht und ob die HFmax zu niedrig wirkt
+     */
+    private fun maxHrCheck(rides: List<Vo2maxRide>, hrMax: Double?, complete: Boolean): Pair<String, Boolean>? {
+        val top = rides.filter { it.topHr != null }.maxByOrNull { it.topHr!! } ?: return null
+        val bpm = top.topHr!!.roundToInt(); val limit = hrMax?.roundToInt() ?: return null
+        return when {
+            bpm >= limit + CyclingVo2max.PEAK_TOLERANCE ->
+                ("HFmax prüfen: Am ${dayFull(top.date)} erreichte der Puls $bpm, hinterlegt sind $limit. " +
+                    "Hat ein Brustgurt gemessen, gehört der höhere Wert in intervals.icu") to true
+            // Dass sie passt oder nie erreicht wurde, lässt sich erst über das ganze Jahr sagen
+            !complete -> null
+            bpm >= limit - 1 -> ("HFmax passt${if (bpm == limit) "" else " auf 1 Schlag"}: höchster Puls der letzten 12 Monate " +
+                "$bpm am ${dayFull(top.date)}") to false
+            else -> "HFmax nicht erreicht: höchster Puls der letzten 12 Monate $bpm am ${dayFull(top.date)}" to false
+        }
+    }
+
+    /**
+     * Rad-VO2max für Kachel und Detailansicht. Steht neben dem Zustandsscore und beeinflusst ihn nicht.
+     *
+     * Der letzte Stand bleibt stehen, wenn neue Fahrten nichts Verwertbares liefern — dann mit Alter und
+     * sinkender Güte, statt still so auszusehen, als wäre er von heute.
+     */
+    fun vo2max(r: Vo2maxResult, today: LocalDate): Snapshot.Vo2max {
+        val from = today.minusDays(CyclingVo2max.HISTORY_DAYS)
+        val rides = r.rides.filter { it.day >= from.toEpochDay() }
+        val used = rides.filter { it.status == Vo2maxStatus.USED }
+        val now = r.levels.lastOrNull()
+        // Pfeil und Erklärung richten sich nach der Zahl, die dasteht
+        val trend = CyclingVo2max.trend(r.levels, today)?.let { Math.round(it * 10) / 10.0 }
+        val noTrend = if (now != null && today.toEpochDay() - now.day >= CyclingVo2max.TREND_DAYS)
+            "kein Trend ohne neue Fahrten in den letzten ${CyclingVo2max.TREND_DAYS} Tagen"
+        else "noch kein Vergleich über ${CyclingVo2max.TREND_DAYS} Tage"
+        val quality = now?.let { CyclingVo2max.levelQuality(it, today) }
+        val lastUsed = r.rides.lastOrNull { it.status == Vo2maxStatus.USED }
+        val age = lastUsed?.let { (today.toEpochDay() - it.day).toInt() } ?: 0
+        val lastText = lastUsed?.let { "letzte verwertbare Fahrt ${dayFull(it.date)}" + if (age >= OLD_RIDE_DAYS) " (vor $age Tagen)" else "" }
+        val check = maxHrCheck(rides, r.hrMax, r.complete)
+        val openCount = if (r.open > 0) "noch ${r.open} ${if (r.open == 1) "Fahrt" else "Fahrten"} auszuwerten" else null
+        val openText = openCount ?: if (!r.complete) "Verlauf wird noch ergänzt" else null
+        val sub = if (now != null) listOfNotNull(
+            trend?.let { trendText(it) } ?: noTrend,
+            lastText, "Güte ${qualityText(quality!!)}", "HFmax prüfen".takeIf { check?.second == true }, openText).joinToString(" · ")
+        else if (openText != null) listOfNotNull("wird aus deinen Radfahrten der letzten 12 Monate berechnet", openCount).joinToString(" · ")
+        else if (used.isNotEmpty()) "noch zu wenige verwertbare Fahrten · $lastText"
+        // Woran es liegt, lässt sich oft in intervals.icu beheben (Gewicht, HFmax): den häufigsten Grund nennen
+        else rides.groupingBy { it.status }.eachCount().maxByOrNull { it.value }
+            ?.let { "noch keine verwertbare Radfahrt, meistens: ${vo2maxReason(it.key)}" }
+            ?: "keine Radfahrt in den letzten 12 Monaten"
+
+        val lines = if (now == null) listOf(sub) else listOfNotNull(
+            trend?.let {
+                trendText(it) + if (abs(it) < CyclingVo2max.TREND_MIN) " — im Bereich der üblichen Schwankung" else ""
+            } ?: noTrend.replaceFirstChar { it.uppercase() },
+            lastText!!.replaceFirstChar { it.uppercase() },
+            // Stand und letzte Fahrt fallen nur nach einer Pause auseinander: dann stützt noch zu wenig einen neuen Stand
+            LocalDate.ofEpochDay(now.day).toString().takeIf { it < lastUsed.date }
+                ?.let { "Stand vom ${dayFull(it)} — seitdem zu wenige verwertbare Fahrten für einen neuen" },
+            "Güte ${qualityText(quality!!)}" + when (quality) {
+                CyclingVo2max.Quality.GOOD -> ": von mehreren aktuellen Fahrten gestützt"
+                CyclingVo2max.Quality.FAIR -> ": von wenigen aktuellen Fahrten gestützt"
+                CyclingVo2max.Quality.LOW -> ": keine ausreichend aktuellen Fahrten, der Wert ist gealtert"
+            },
+            lastUsed.takeIf { it.kg != null && r.hrMax != null }
+                ?.let { "Zuletzt gerechnet mit ${f(it.kg)} kg und HFmax ${f(r.hrMax, 0)} aus intervals.icu" },
+            check?.first,
+            openText?.replaceFirstChar { it.uppercase() },
+        )
+        val strava = rides.count { it.status == Vo2maxStatus.STRAVA }
+        return Snapshot.Vo2max(
+            // Kachel und Diagramm runden dieselbe Zahl: sonst steht hier 57,2 und dort 57,3
+            tile = Snapshot.Tile("VO2max Rad (geschätzt)", now?.let { f(round4(it.value)) } ?: "–", sub),
+            unit = if (now != null) "ml/kg/min" else "",
+            lines = lines,
+            levels = r.levels.filter { it.day >= from.toEpochDay() }
+                .map { Snapshot.Vo2maxLevel(LocalDate.ofEpochDay(it.day).toString(), round4(it.value)) },
+            rides = rides.asReversed().map {
+                Snapshot.Vo2maxRide(it.date, it.raw?.let { v -> round4(CyclingVo2max.toScale(v)) },
+                    if (it.status == Vo2maxStatus.USED) qualityText(CyclingVo2max.rideQuality(it.windows)) else "", vo2maxReason(it.status))
+            },
+            ridesNote = "${used.size} von ${rides.size} Fahrten der letzten 12 Monate gewertet" +
+                if (strava > 0) " · $strava über Strava importiert und deshalb nicht auswertbar" else "",
+        )
+    }
+
+    /** Gespeicherte Genauigkeit. Mit nur zwei Stellen würde aus 57,247 erst 57,25 und dann in der Anzeige 57,3. */
+    private fun round4(v: Double) = Math.round(v * 10_000) / 10_000.0
+
+    /** Ab diesem Alter nennt die Kachel, wie lange die letzte verwertbare Fahrt her ist. */
+    private const val OLD_RIDE_DAYS = 10
 
     // ---------------------------------------------------------------- Komponenten
 

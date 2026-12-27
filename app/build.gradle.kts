@@ -14,8 +14,8 @@ android {
         applicationId = "com.readiness.app"
         minSdk = 26
         targetSdk = 37
-        versionCode = 16
-        versionName = "4.4"
+        versionCode = 17
+        versionName = "4.5"
         vectorDrawables { useSupportLibrary = true }
     }
 

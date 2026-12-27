@@ -35,6 +35,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -72,6 +73,7 @@ fun DashboardScreen(
         if (openWellbeingRequest) { showWellbeing = true; onWellbeingRequestHandled() }
     }
     var progOpen by rememberSaveable { mutableStateOf(false) }
+    var showVo2max by rememberSaveable { mutableStateOf(false) }
     val snap = state.snapshot
     val today = LocalDate.now()
 
@@ -109,7 +111,9 @@ fun DashboardScreen(
         onRefresh = { pulled = true; onReload() },
         // Hintergrund zuerst (volle Fläche), dann die obere Einrückung: der Indikator startet darunter
         modifier = Modifier.fillMaxSize().background(T.Bg)
-            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top)),
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top))
+            // Unter der Detailansicht bleibt die Übersicht liegen (Scrollstand), für Vorleseprogramme aber unsichtbar
+            .then(if (showVo2max) Modifier.clearAndSetSemantics {} else Modifier),
     ) {
         Column(
             Modifier.fillMaxSize()
@@ -127,7 +131,7 @@ fun DashboardScreen(
                    Animation existiert NUR in dieser Zeit — eine dauerhaft laufende hält den
                    Bildtakt auch im Leerlauf wach, solange die App offen ist. Gelesen wird der
                    Winkel erst beim Zeichnen (graphicsLayer), nicht bei jeder Neuzusammensetzung. */
-                val busy = state.loading || state.filling
+                val busy = state.loading || state.filling || state.ridesFilling
                 IconButton(onReload, enabled = !state.loading) {
                     if (busy) {
                         val spin = rememberInfiniteTransition(label = "spin")
@@ -209,7 +213,7 @@ fun DashboardScreen(
                 }
             }
             Spacer(Modifier.height(12.dp))
-            snap?.let { TileGrid(it.tiles) }
+            snap?.let { TileGrid(it.tiles, it.vo2max) { showVo2max = true } }
 
             // entryDate fehlt nur in einem Snapshot, den eine ältere Version gespeichert hat
             if (snap != null) (snap.entryDate ?: snap.hrvDate)?.let { date ->
@@ -256,6 +260,11 @@ fun DashboardScreen(
             Spacer(Modifier.height(24.dp))
         }
     }
+
+    if (showVo2max) snap?.vo2max?.let { Vo2maxScreen(it) { showVo2max = false } }
+    // Stand ohne VO2max: Ansicht schließen, sonst ginge sie beim nächsten Wert ungefragt wieder auf
+    val nothingToShow = snap != null && snap.vo2max == null
+    LaunchedEffect(nothingToShow) { if (nothingToShow) showVo2max = false }
 
     if (showSettings) SettingsDialog(state.settings, state.cacheKb, { showSettings = false }) { showSettings = false; onSaveSettings(it) }
     val entryDate = snap?.entryDate ?: snap?.hrvDate
@@ -435,7 +444,7 @@ private fun ThresholdChips(t: Snapshot.Thresholds) {
 }
 
 @Composable
-private fun TileGrid(tiles: List<Snapshot.Tile>) {
+private fun TileGrid(tiles: List<Snapshot.Tile>, vo2max: Snapshot.Vo2max?, onVo2max: () -> Unit) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(10.dp)) {
         tiles.chunked(2).forEach { row ->
             // Beide Kacheln einer Zeile gleich hoch: die Zeile misst die höhere Kachel, die andere streckt sich
@@ -447,8 +456,14 @@ private fun TileGrid(tiles: List<Snapshot.Tile>) {
                         Text(t.sub, color = T.Muted, fontSize = 11.sp)
                     }
                 }
-                if (row.size == 1) Spacer(Modifier.weight(1f))
+                // Bei ungerader Zahl füllt die VO2max-Kachel die Lücke …
+                if (row.size == 1) {
+                    if (vo2max != null) Vo2maxTile(vo2max, Modifier.weight(1f).fillMaxHeight(), onVo2max)
+                    else Spacer(Modifier.weight(1f))
+                }
             }
         }
+        // … sonst bekommt sie eine eigene Zeile über die ganze Breite
+        if (vo2max != null && tiles.size % 2 == 0) Vo2maxTile(vo2max, Modifier.fillMaxWidth(), onVo2max)
     }
 }

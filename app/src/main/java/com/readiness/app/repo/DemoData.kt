@@ -10,6 +10,8 @@ import com.readiness.app.data.RawBundle
 import com.readiness.app.data.SportSettingsDto
 import com.readiness.app.data.WellnessDto
 import com.readiness.app.domain.TorqueMetrics
+import com.readiness.app.domain.Vo2maxRide
+import com.readiness.app.domain.Vo2maxStatus
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -20,6 +22,7 @@ import java.util.Random
 import kotlin.math.exp
 import kotlin.math.ln
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
 /**
  * Synthetischer Athlet für den Build-Typ „demo" (Screenshots, Ausprobieren ohne API-Key).
@@ -169,6 +172,30 @@ object DemoData {
             weightedAvgWatts = np, averageHeartrate = (np / ef).roundToInt().toDouble(),
             icuDecoupling = if (dur >= 3600 && ifPct <= 75) ((if (recent) 3.2 else 5.4) + 1.2 * rnd.nextGaussian()) else null,
         )
+    }
+
+    /**
+     * Rad-VO2max des Demo-Athleten: frei erfundene Rohwerte je Fahrt über zwölf Monate, mit
+     * Tagesstreuung, einem Winterdurchhänger und einigen nicht verwertbaren Fahrten. Eigener
+     * Zufallsgenerator, damit das übrige Demo-Szenario unverändert bleibt. Gewicht und HFmax sind die
+     * des Demo-Athleten aus [bundle].
+     */
+    fun vo2maxRides(today: LocalDate): List<Vo2maxRide> {
+        val rnd = Random(20261226)
+        return (364 downTo 1).mapNotNull { back ->
+            val d = today.minusDays(back.toLong())
+            if (kindOf(d) == Kind.REST || rnd.nextDouble() < 0.12) return@mapNotNull null
+            val year = 1.0 - back / 365.0
+            val raw = 48.5 + 3.0 * year - 1.6 * sin(Math.PI * year) + 2.2 * rnd.nextGaussian()
+            val status = when {
+                rnd.nextDouble() < 0.06 -> Vo2maxStatus.NO_STEADY
+                d.monthValue in 6..8 && kindOf(d) == Kind.LONG && rnd.nextDouble() < 0.4 -> Vo2maxStatus.HOT
+                rnd.nextDouble() < 0.02 -> Vo2maxStatus.NO_HR
+                else -> Vo2maxStatus.USED
+            }
+            Vo2maxRide(start = "${d}T07:30:00", status = status, raw = raw.takeIf { status == Vo2maxStatus.USED },
+                windows = if (status == Vo2maxStatus.USED) (6 + rnd.nextInt(60)) else 0, kg = 69.2, hrMax = 188.0)
+        }.mapIndexed { i, r -> if (r.status == Vo2maxStatus.NO_HR) r else r.copy(topHr = 160.0 + i * 5 % 28) }     // höchstens 187
     }
 
     /**

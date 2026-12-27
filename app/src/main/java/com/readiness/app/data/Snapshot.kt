@@ -47,7 +47,27 @@ data class Snapshot(
     val planTomorrow: String? = null,
     /** Befinden: heutiger Eintrag, Verlauf der letzten 28 Tage, Auffälligkeiten. */
     val wellbeing: Wellbeing? = null,
+    /** Rad-VO2max (Schätzung): Kachel und Detailansicht. Null, solange es dazu nichts zu sagen gibt. */
+    val vo2max: Vo2max? = null,
 ) {
+    /**
+     * @param tile Kachel in der Übersicht
+     * @param unit Einheit hinter dem Wert; leer, solange es keinen gibt
+     * @param lines Angaben unter dem Wert in der Detailansicht
+     * @param levels gezeigter Stand nach jeder gewerteten Fahrt, älteste zuerst
+     * @param rides Fahrten der letzten zwölf Monate, NEUESTE zuerst
+     */
+    @Serializable data class Vo2max(
+        val tile: Tile, val unit: String = "", val lines: List<String> = emptyList(),
+        val levels: List<Vo2maxLevel> = emptyList(), val rides: List<Vo2maxRide> = emptyList(),
+        val ridesNote: String = "")
+    @Serializable data class Vo2maxLevel(val date: String, val value: Double)
+    /**
+     * @param value Schätzung aus dieser einen Fahrt; null, wenn sie nicht gewertet wurde
+     * @param quality „gut“, „mittel“, „gering“ — oder „“ ohne Wert
+     * @param note Grund, warum die Fahrt nicht zählt
+     */
+    @Serializable data class Vo2maxRide(val date: String, val value: Double? = null, val quality: String = "", val note: String = "")
     /**
      * @param today die heutigen Werte je Item (Reihenfolge wie [Wellbeing.ITEMS]); null = nicht angegeben
      * @param rows je Item 28 Tage (ältester zuerst), Werte 1–4 oder null

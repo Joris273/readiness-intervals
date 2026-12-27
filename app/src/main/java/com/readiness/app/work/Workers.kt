@@ -26,6 +26,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.time.LocalDateTime
 import java.time.ZoneId
 import java.util.concurrent.TimeUnit
@@ -72,14 +73,15 @@ class DailyWorker(private val ctx: Context, params: WorkerParameters) : Coroutin
             val measuredToday = listOf(m.hrvAgeDays, m.sleepAgeDays, m.sleepScoreAgeDays, m.rhrAgeDays, m.subjectiveAgeDays)
                 .any { it == 0 }
             val morningRun = inputData.getBoolean(KEY_NOTIFY, true)
-            if (morningRun && !measuredToday && runAttemptCount < WAIT_ATTEMPTS) return@withContext Result.retry()
-            if (morningRun) {
+            val wait = morningRun && !measuredToday && runAttemptCount < WAIT_ATTEMPTS
+            if (morningRun && !wait) {
                 notify(snap.score, snap.recoTitle + (snap.plan?.let { " · ${it.short}" } ?: "") +
                     (if (snap.wellbeing?.findings?.isNotEmpty() == true) " · Befinden auffällig" else ""), measuredToday)
                 // nächsten Lauf wieder auf die feste Uhrzeit legen — sonst wandert er mit jeder Verzögerung nach hinten
                 Scheduler.scheduleDaily(ctx)
             }
-            Result.success()
+            evaluateNewRides(repo)
+            if (wait) Result.retry() else Result.success()
         } catch (c: CancellationException) {
             throw c
         } catch (e: Exception) {
@@ -88,6 +90,35 @@ class DailyWorker(private val ctx: Context, params: WorkerParameters) : Coroutin
                 if (inputData.getBoolean(KEY_NOTIFY, true)) runCatching { Scheduler.scheduleDaily(ctx) }
                 Result.failure()
             }
+        }
+    }
+
+    /**
+     * Rad-VO2max: neue Fahrten auswerten, jede nur einmal. Beiwerk des Morgenlaufs und deshalb ganz am
+     * Ende — Widget und Meldung sind dann schon draußen, ein Fehler oder der lange erste Durchgang über
+     * zwölf Monate hält sie nicht auf. Die Zeit ist begrenzt: bräche das System einen zu langen Lauf ab,
+     * käme die Meldung bei der Wiederholung ein zweites Mal. Die neuesten Fahrten kommen zuerst: der
+     * aktuelle Stand stimmt auch dann, wenn der Rest des Verlaufs erst beim nächsten Lauf oder Öffnen der
+     * App folgt.
+     */
+    private suspend fun evaluateNewRides(repo: ReadinessRepository) {
+        try {
+            var changed = false
+            withTimeoutOrNull(RIDES_LIMIT_MS) {
+                var open = Int.MAX_VALUE
+                while (true) {
+                    val s = repo.vo2maxBatch()
+                    changed = changed || s.changed
+                    if (s.open == 0 || s.open >= open) break
+                    open = s.open
+                    delay(200)
+                }
+            }
+            if (changed) repo.evaluateCurrent()
+        } catch (c: CancellationException) {
+            throw c
+        } catch (e: Exception) {
+            AppLog.w("VO2max-Auswertung im Morgenlauf fehlgeschlagen", e)
         }
     }
 
@@ -136,6 +167,7 @@ class DailyWorker(private val ctx: Context, params: WorkerParameters) : Coroutin
          * spätestens zur Befindens-Erinnerung ist die Meldung da (mit 05:30 waren es vier, bis etwa 10:30).
          */
         const val WAIT_ATTEMPTS = 3
+        private const val RIDES_LIMIT_MS = 3 * 60 * 1000L
     }
 }
 
