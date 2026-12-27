@@ -17,6 +17,7 @@ Formaufbau-Karte. Sie zeigt, ob die Trainingslast auch zu messbar mehr Leistung 
   <img src="docs/screenshots/formaufbau.png" width="200" alt="Formaufbau im Detail">
   <img src="docs/screenshots/kacheln.png" width="200" alt="Kennwerte: Form, HRV, Ruhepuls, Schlaf, Befinden, Gewicht">
   <img src="docs/screenshots/verlauf.png" width="200" alt="Verlauf von Fitness, Ermüdung, Belastung und Gewicht">
+  <img src="docs/screenshots/vo2max.png" width="200" alt="Rad-VO2max mit Verlauf über zwölf Monate">
 </p>
 
 <sub>Screenshots aus der Demo-Variante mit einem synthetischen Athleten, keine echten Messwerte.</sub>
